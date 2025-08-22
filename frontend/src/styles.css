@@ -1,0 +1,12 @@
+html, body, #root { height: 100%; margin: 0; font-family: system-ui, Arial, Helvetica, sans-serif; }
+.app { display: flex; flex-direction: column; height: 100%; }
+.app-header { padding: 8px 12px; border-bottom: 1px solid #e3e3e3; }
+.toolbar { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #eee; }
+.content { flex: 1; display: flex; align-items: stretch; justify-content: center; padding: 12px; }
+.empty { color: #666; align-self: center; }
+.import-book { display: flex; gap: 8px; align-items: center; }
+.import-book .msg { margin-left: 8px; color: #0a0; }
+.trainer { display: flex; flex-direction: row; width: 100%; gap: 12px; }
+.controls { display: flex; gap: 8px; align-items: center; }
+.board { max-width: 600px; }
+.book-selector select { margin-left: 6px; }

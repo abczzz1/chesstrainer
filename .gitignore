@@ -1,0 +1,48 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+
+# Vite / Build artifacts
+frontend/dist/
+frontend/.vite/
+frontend/node_modules/.vite/
+
+# Coverage
+coverage/
+frontend/coverage/
+
+# Env files
+.env
+.env.*
+!.env.example
+
+# Python (backend) – por si agregas backend en Python más adelante
+backend/.venv/
+backend/venv/
+backend/__pycache__/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.mypy_cache/
+.pytest_cache/
+
+# Editor swap files
+*.swp
+*.swo
