@@ -5,6 +5,7 @@ import { Chess } from 'chess.js';
 import { fenKeyFromFull, parseUci } from '../lib/chessUtils';
 import { BookRow, MoveOption, BookPositions } from '../lib/book';
 import { updateBook } from '../lib/db';
+import { getStockfishEval, EngineEval } from '../lib/stockfishClient';
 
 export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -23,6 +24,10 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const [showArrows, setShowArrows] = useState<boolean>(false);
   // Mapa de movimientos rechazados por FEN clave (posición antes de mover negras)
   const rejectedRef = useRef<Record<string, Set<string>>>({});
+  // Evaluación de Stockfish para el FEN actual
+  const [engineEval, setEngineEval] = useState<EngineEval | null>(null);
+  const [evalDisplay, setEvalDisplay] = useState<React.ReactNode>('N/R');
+  const [evalTooltip, setEvalTooltip] = useState<string>('No Response from Stockfish');
 
   const positions = book.positions;
 
@@ -645,6 +650,39 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
     return { ...invalidSquareStyles, ...overlaySquareStyles };
   }, [invalidSquareStyles, overlaySquareStyles]);
 
+  // Pedir evaluación a Stockfish cuando cambie el FEN
+  const fenNow = chessRef.current.fen();
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const ev = await getStockfishEval(fenNow).catch(() => null);
+      if (cancelled) return;
+      if (!ev) {
+        setEngineEval(null);
+        setEvalDisplay('N/R');
+        setEvalTooltip('No Response from Stockfish');
+        return;
+      }
+      setEngineEval(ev);
+      if (ev.type === 'cp') {
+        const pawns = ev.value / 100;
+        const formatted = pawns.toFixed(2);
+        if (ev.value > 0) {
+          setEvalDisplay(<>+<strong>{formatted}</strong></>);
+        } else if (ev.value < 0) {
+          setEvalDisplay(<><strong>{formatted}</strong></>);
+        } else {
+          setEvalDisplay(<strong>0.00</strong>);
+        }
+        setEvalTooltip(ev.depth != null ? `cp ${ev.value} (depth ${ev.depth})` : `cp ${ev.value}`);
+      } else if (ev.type === 'mate') {
+        setEvalDisplay(<>M<strong>{Math.abs(ev.value)}</strong></>);
+        setEvalTooltip(ev.depth != null ? `mate ${ev.value} (depth ${ev.depth})` : `mate ${ev.value}`);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fenNow]);
+
   // ¿Podemos forzar ahora? (sólo si la última jugada fue del ordenador)
   const canForceNow = useMemo(() => {
     if (!started) return false;
@@ -729,7 +767,14 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
         </div>
       </div>
       <aside className="debug" style={{ flex: '1 1 0', maxWidth: 'none' }}>
-        <h3>Panel</h3>
+        <div style={{ marginBottom: 8 }}>
+          <strong>Evaluación (Stockfish):</strong>{' '}
+          {evalDisplay === 'N/R' ? (
+            <span title={evalTooltip} style={{ textDecoration: 'underline dotted', cursor: 'help' }}>N/R</span>
+          ) : (
+            <span title={evalTooltip}>{evalDisplay}</span>
+          )}
+        </div>
         <div style={{ marginBottom: 8 }}>
           <strong>Fallos fuera de libro:</strong> {failCount}
         </div>
