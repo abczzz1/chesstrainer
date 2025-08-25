@@ -65,10 +65,10 @@ export function TrainerPage() {
         {selected ? (
           <main className="content">
             <div className="trainer-shell">
-              <div className="trainer-topbar">
-                <BookSelector books={bookNames} selectedId={selectedId} onChange={setSelectedId} />
-              </div>
-              <ChessTrainerBoard book={selected} />
+              <ChessTrainerBoard
+                book={selected}
+                bookSelector={<BookSelector books={bookNames} selectedId={selectedId} onChange={setSelectedId} />}
+              />
             </div>
           </main>
         ) : (

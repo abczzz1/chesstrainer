@@ -36,7 +36,16 @@ export function BookSelector({ books, selectedId, onChange, onCreate }: {
         >
           ▾
         </button>
-        <span className="current-study-title">{currentName}</span>
+        <span
+          className="current-study-title"
+          onClick={() => setOpen(o => !o)}
+          role="button"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          title={currentName}
+        >
+          {currentName}
+        </span>
         {onCreate && (
           <button
             type="button"

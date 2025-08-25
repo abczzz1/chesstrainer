@@ -457,6 +457,43 @@ button:disabled, .import-options.disabled {
   );
 }
 
+/* NAG badge overlay for last move */
+.board-nag-badge {
+  position: absolute;
+  z-index: 4; /* above overlays */
+  pointer-events: none;
+}
+
+.nag-badge {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.nag-badge--pos {
+  background: rgba(46, 204, 113, 0.18);
+  color: #34d399; /* emerald-400 */
+  border-color: #34d399;
+}
+
+.nag-badge--neg {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171; /* red-400 */
+  border-color: #f87171;
+}
+
+.nag-badge--mix {
+  background: rgba(245, 158, 11, 0.18);
+  color: #f59e0b; /* amber-500 */
+  border-color: #f59e0b;
+}
+
 /* --- Promotion chooser (user selection when multiple options) --- */
 .promotion-chooser {
   position: absolute;
@@ -727,6 +764,8 @@ button:disabled, .import-options.disabled {
 .variant-pct strong {
   min-width: 3ch;
   text-align: right;
+  cursor: pointer;
+  text-decoration: underline dotted;
 }
 
 .variant-others {
@@ -746,6 +785,7 @@ button:disabled, .import-options.disabled {
   gap: 8px;
   position: relative;
 }
+.left-col .book-selector { margin-bottom: 12px; }
 
 .current-study {
   display: flex;
@@ -765,6 +805,8 @@ button:disabled, .import-options.disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+  user-select: none;
 }
 
 .round-icon-button {

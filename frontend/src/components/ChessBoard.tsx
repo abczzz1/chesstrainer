@@ -7,7 +7,7 @@ import { BookRow, MoveOption, BookPositions } from '../lib/book';
 import { updateBook } from '../lib/db';
 import { getStockfishEval, EngineEval } from '../lib/stockfishClient';
 
-export function ChessTrainerBoard({ book }: { book: BookRow }) {
+export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookSelector?: React.ReactNode }) {
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
   const [status, setStatus] = useState<string>('Elige color y empieza.');
   const [started, setStarted] = useState<boolean>(false);
@@ -16,6 +16,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const [invalidSquare, setInvalidSquare] = useState<string | null>(null);
   type SideMove = { san: string; pct?: number; comment?: string; fenKey?: string; uci?: string };
   type LogLine = { moveNumber: number; white?: SideMove; black?: SideMove };
+  type BadgeRef = { fenKey: string; uci: string };
   const [logLines, setLogLines] = useState<LogLine[]>([]);
   const [failCount, setFailCount] = useState<number>(0);
   const [isUndoing, setIsUndoing] = useState<boolean>(false);
@@ -31,6 +32,9 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const [engineEval, setEngineEval] = useState<EngineEval | null>(null);
   const [evalDisplay, setEvalDisplay] = useState<React.ReactNode>('N/R');
   const [evalTooltip, setEvalTooltip] = useState<string>('No Response from Stockfish');
+
+  const [stickyBadgeW, setStickyBadgeW] = useState<null | BadgeRef>(null);
+  const [stickyBadgeB, setStickyBadgeB] = useState<null | BadgeRef>(null);
 
   const positions = book.positions;
 
@@ -377,6 +381,8 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
     setStarted(true);
     setLogLines([]);
     setFailCount(0);
+    setStickyBadgeW(null);
+    setStickyBadgeB(null);
     rejectedRef.current = {};
     force(x => x + 1);
     if (color === 'black') {
@@ -579,6 +585,43 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
     R: 'rgba(231, 76, 60, 0.18)',
     B: 'rgba(52, 152, 219, 0.18)',
   } as const;
+  // Mapear NAGs a símbolos visuales y tono (positivo/negativo/mixto)
+  const nagSymbolOf = (nags?: number[]): { text: string; tone: 'pos' | 'neg' | 'mix' } | null => {
+    if (!nags || nags.length === 0) return null;
+    const set = new Set(nags);
+    // Prioridad: blunder ?? (4), mistake ? (2), dubious ?! (6), interesting !? (5), brilliant !! (3), good ! (1)
+    if (set.has(4)) return { text: '??', tone: 'neg' };
+    if (set.has(2)) return { text: '?', tone: 'neg' };
+    if (set.has(6)) return { text: '?!', tone: 'mix' };
+    if (set.has(5)) return { text: '!?', tone: 'mix' };
+    if (set.has(3)) return { text: '!!', tone: 'pos' };
+    if (set.has(1)) return { text: '!', tone: 'pos' };
+    return null;
+  };
+  // Fallback: intentar deducir NAG desde el comentario si no hay códigos numéricos
+  const nagFromComment = (comment?: string): { text: string; tone: 'pos' | 'neg' | 'mix' } | null => {
+    if (!comment) return null;
+    // Buscar patrones en orden de prioridad
+    if (/\?\?/.test(comment)) return { text: '??', tone: 'neg' };
+    if (/\?\!/.test(comment)) return { text: '?!', tone: 'mix' };
+    if (/\!\?/.test(comment)) return { text: '!?', tone: 'mix' };
+    if (/\!\!/.test(comment)) return { text: '!!', tone: 'pos' };
+    if (/\?/.test(comment)) return { text: '?', tone: 'neg' };
+    if (/\!/.test(comment)) return { text: '!', tone: 'pos' };
+    return null;
+  };
+  // Fallback adicional: deducir NAG desde el SAN (e.g., e4!, Qxd5??)
+  const nagFromSan = (san?: string): { text: string; tone: 'pos' | 'neg' | 'mix' } | null => {
+    if (!san) return null;
+    // Mirar signos en cualquier parte (generalmente al final), manteniendo prioridad
+    if (/\?\?/.test(san)) return { text: '??', tone: 'neg' };
+    if (/\?\!/.test(san)) return { text: '?!', tone: 'mix' };
+    if (/\!\?/.test(san)) return { text: '!?', tone: 'mix' };
+    if (/\!\!/.test(san)) return { text: '!!', tone: 'pos' };
+    if (/\?/.test(san)) return { text: '?', tone: 'neg' };
+    if (/\!/.test(san)) return { text: '!', tone: 'pos' };
+    return null;
+  };
   const squareCenter = (sq: string) => {
     const file = sq.charCodeAt(0) - 97; // a=0
     const rank = parseInt(sq[1], 10) - 1; // 1->0
@@ -601,6 +644,58 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
     }
     return { x: fx * S, y: fy * S };
   };
+ 
+  // Control de persistencia de badges NAG por bando: cada badge persiste hasta el próximo movimiento del mismo bando
+  useEffect(() => {
+    // Limpiar badges que ya no existen en el log (por deshacer)
+    if (stickyBadgeW) {
+      let foundW = false;
+      for (const l of logLines) {
+        if (l.white?.fenKey === stickyBadgeW.fenKey && l.white?.uci === stickyBadgeW.uci) { foundW = true; break; }
+      }
+      if (!foundW) setStickyBadgeW(null);
+    }
+    if (stickyBadgeB) {
+      let foundB = false;
+      for (const l of logLines) {
+        if (l.black?.fenKey === stickyBadgeB.fenKey && l.black?.uci === stickyBadgeB.uci) { foundB = true; break; }
+      }
+      if (!foundB) setStickyBadgeB(null);
+    }
+
+    // Encontrar la última jugada registrada con metadatos
+    let last: null | { color: 'w' | 'b'; fenKey: string; uci: string } = null;
+    for (let i = logLines.length - 1; i >= 0; i--) {
+      const l = logLines[i];
+      if (l.black?.fenKey && l.black?.uci) { last = { color: 'b', fenKey: l.black.fenKey!, uci: l.black.uci! }; break; }
+      if (l.white?.fenKey && l.white?.uci) { last = { color: 'w', fenKey: l.white.fenKey!, uci: l.white.uci! }; break; }
+    }
+    if (!last) {
+      if (stickyBadgeW) setStickyBadgeW(null);
+      if (stickyBadgeB) setStickyBadgeB(null);
+      return;
+    }
+    const opts = (positions[last.fenKey] || []) as MoveOption[];
+    const meta = opts.find(o => o.uci === last.uci);
+    const hasNag = !!(nagSymbolOf(meta?.nags) || nagFromComment(meta?.comment) || nagFromSan(meta?.san));
+    if (hasNag) {
+      // Mostrar/actualizar el badge del bando que acaba de mover con NAG
+      if (last.color === 'w') {
+        if (!stickyBadgeW || stickyBadgeW.fenKey !== last.fenKey || stickyBadgeW.uci !== last.uci) setStickyBadgeW({ fenKey: last.fenKey, uci: last.uci });
+      } else {
+        if (!stickyBadgeB || stickyBadgeB.fenKey !== last.fenKey || stickyBadgeB.uci !== last.uci) setStickyBadgeB({ fenKey: last.fenKey, uci: last.uci });
+      }
+      return;
+    }
+    // Última jugada sin NAG: si es del mismo bando que el badge correspondiente, terminar persistencia sólo para ese bando
+    if (last.color === 'w') {
+      if (stickyBadgeW) setStickyBadgeW(null);
+      return;
+    } else {
+      if (stickyBadgeB) setStickyBadgeB(null);
+      return;
+    }
+  }, [logLines, positions, stickyBadgeW, stickyBadgeB]);
 
   // Último movimiento con metadatos (fenKey, uci) para mostrar sus variantes
   const lastMoveMeta = useMemo(() => {
@@ -655,6 +750,39 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const squareStyles = useMemo<Record<string, Record<string, string | number>>>(() => {
     return { ...invalidSquareStyles, ...overlaySquareStyles };
   }, [invalidSquareStyles, overlaySquareStyles]);
+
+  // Badges NAG persistentes por bando (ambos visibles)
+  const nagBadgesEl = useMemo(() => {
+    const nodes: React.ReactNode[] = [];
+    const renderOne = (ref: BadgeRef | null) => {
+      if (!ref) return null;
+      try {
+        const opts = (positions[ref.fenKey] || []) as MoveOption[];
+        const meta = opts.find(o => o.uci === ref.uci);
+        const sym = nagSymbolOf(meta?.nags) || nagFromComment(meta?.comment) || nagFromSan(meta?.san);
+        if (!sym) return null;
+        const parsed = parseUci(ref.uci);
+        if (!parsed) return null;
+        const { x, y } = squareTopLeft(parsed.to);
+        const S = boardWidth / 8;
+        const style: React.CSSProperties = { left: x + S - 22, top: y + 2 };
+        const title = `NAG: ${(meta?.nags || []).map(n => `$${n}`).join(' ')}`;
+        return (
+          <div key={`${ref.fenKey}-${ref.uci}`} className="board-nag-badge" style={style} title={title}>
+            <div className={`nag-badge nag-badge--${sym.tone}`}>{sym.text}</div>
+          </div>
+        );
+      } catch {
+        return null;
+      }
+    };
+    const n1 = renderOne(stickyBadgeW);
+    if (n1) nodes.push(n1);
+    const n2 = renderOne(stickyBadgeB);
+    if (n2) nodes.push(n2);
+    if (!nodes.length) return null;
+    return <>{nodes}</>;
+  }, [stickyBadgeW, stickyBadgeB, positions, boardWidth, orientation]);
 
   // Pedir evaluación a Stockfish cuando cambie el FEN
   const fenNow = chessRef.current.fen();
@@ -755,6 +883,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   return (
     <div className="trainer">
       <div className="left-col">
+        {bookSelector}
         <div className="moves-panel">
           <div className="panel-header">
             <h3 className="panel-title">Jugadas</h3>
@@ -794,7 +923,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
           <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
           <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
           <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
-          <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+          <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
         </div>
         <div className="board-container" style={{ width: boardWidth }}>
           <Chessboard
@@ -805,6 +934,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
             customArrows={[...helpArrows, ...commentArrows]}
             boardWidth={boardWidth}
           />
+          {nagBadgesEl}
           {noBookNow && (
             <div
               className="board-overlay board-overlay--no-book"

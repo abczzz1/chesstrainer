@@ -61,7 +61,13 @@ function parseProb(text?: string): number | undefined {
 
 interface RawMoveOption extends Omit<MoveOption, 'weight'> { rawWeight?: number }
 
-function addOption(positions: BookPositions & Record<string, RawMoveOption[]>, fenKey: string, mv: Move, comment?: string) {
+function addOption(
+  positions: BookPositions & Record<string, RawMoveOption[]>,
+  fenKey: string,
+  mv: Move,
+  comment?: string,
+  nags?: number[],
+) {
   const uci = `${mv.from}${mv.to}${(mv as any).promotion ?? ''}`;
   const san = mv.san;
   const w = parseProb(comment);
@@ -72,9 +78,14 @@ function addOption(positions: BookPositions & Record<string, RawMoveOption[]>, f
     // merge weight if provided
     if (w !== undefined) existing.rawWeight = w;
     if (comment) existing.comment = comment;
+    if (nags && nags.length) {
+      const prev = existing.nags || [];
+      const merged = Array.from(new Set([...prev, ...nags]));
+      existing.nags = merged;
+    }
     return;
   }
-  arr.push({ uci, san, rawWeight: w, comment } as any);
+  arr.push({ uci, san, rawWeight: w, comment, nags } as any);
 }
 
 function normalize(positions: Record<string, RawMoveOption[]>): BookPositions {
@@ -93,13 +104,14 @@ function normalize(positions: Record<string, RawMoveOption[]>): BookPositions {
         san: a.san,
         weight: a.rawWeight !== undefined ? a.rawWeight! : eq,
         comment: a.comment,
+        nags: a.nags,
       }));
       // if overweight, renormalize all to sum=1
       const total = all.reduce((s, a) => s + a.weight, 0) || 1;
       result = all.map(a => ({ ...a, weight: a.weight / total }));
     } else {
       const eq = 1 / arr.length;
-      result = arr.map(a => ({ uci: a.uci, san: a.san, weight: eq, comment: a.comment }));
+      result = arr.map(a => ({ uci: a.uci, san: a.san, weight: eq, comment: a.comment, nags: a.nags }));
     }
     // sort by weight desc for stability
     result.sort((a, b) => b.weight - a.weight);
@@ -132,17 +144,65 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
       if (tok.t === 'SAN') {
         const fenBeforeFull = chess.fen();
         const fenKey = fenKeyFromFull(fenBeforeFull);
+        // Extract trailing NAG punctuation from SAN (e.g., Nf3!, Qxd5??, O-O!? etc.)
+        const rawSan = tok.x;
+        const m = /([!?]{1,2})$/.exec(rawSan);
+        let sanToPlay = rawSan;
+        let punctNags: number[] | undefined = undefined;
+        const mapPuncToNag = (p: string): number | undefined => {
+          if (p === '!') return 1;
+          if (p === '!!') return 3;
+          if (p === '?') return 2;
+          if (p === '??') return 4;
+          if (p === '!?') return 5;
+          if (p === '?!') return 6;
+          return undefined;
+        };
+        if (m) {
+          const code = mapPuncToNag(m[1]);
+          if (code !== undefined) punctNags = [code];
+          sanToPlay = rawSan.slice(0, rawSan.length - m[1].length);
+        }
         // Apply SAN (allow sloppy to accept LAN like e2e4)
-        const mv = (chess as any).move(tok.x, { sloppy: true }) as Move | null;
+        const mv = (chess as any).move(sanToPlay, { sloppy: true }) as Move | null;
         idx.i++;
         if (!mv) { continue; }
-        // Attach comments directly after move
+        // Attach comments directly after move and collect trailing NAGs
         let moveComment = pendingComment; pendingComment = undefined;
-        while (idx.i < tokens.length && tokens[idx.i].t === 'COMMENT') {
-          moveComment = (moveComment ? moveComment + ' ' : '') + (tokens[idx.i] as any).x;
-          idx.i++;
+        let moveNags: number[] | undefined = punctNags ? [...punctNags] : undefined;
+        // After a move, PGNs sometimes include NAG punctuation as separate tokens: !, !!, ?, ??, !?, ?!
+        const pushNag = (num: number) => {
+          if (!moveNags) moveNags = [];
+          if (!moveNags.includes(num)) moveNags.push(num);
+        };
+        const tryMapPuncToken = (s: string): number | undefined => mapPuncToNag(s);
+        while (idx.i < tokens.length) {
+          const nt = tokens[idx.i] as Tok;
+          if (nt.t === 'COMMENT') {
+            moveComment = (moveComment ? moveComment + ' ' : '') + (nt as any).x;
+            idx.i++;
+            continue;
+          }
+          // NAG token like $1, $2, ...
+          if (nt.t === 'NAG') {
+            const num = parseInt(nt.x.slice(1), 10);
+            if (!isNaN(num)) pushNag(num);
+            idx.i++;
+            continue;
+          }
+          // Some PGNs write NAG punctuation as standalone tokens (e.g., `!`, `?!`)
+          if ((nt as any).t === 'SAN') {
+            const cand = (nt as any).x as string;
+            const mapped = tryMapPuncToken(cand);
+            if (mapped !== undefined) {
+              pushNag(mapped);
+              idx.i++;
+              continue;
+            }
+          }
+          break; // stop collecting
         }
-        addOption(positions as any, fenKey, mv, moveComment);
+        addOption(positions as any, fenKey, mv, moveComment, moveNags);
         // Variations immediately after this move are alternatives to the SAME previous position
         while (idx.i < tokens.length && tokens[idx.i].t === 'LPAREN') {
           idx.i++; // consume '('
