@@ -652,6 +652,16 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
 
   // Pedir evaluación a Stockfish cuando cambie el FEN
   const fenNow = chessRef.current.fen();
+  // Fin de línea: no hay más jugadas de libro en la posición actual
+  const noBookNow = React.useMemo(() => {
+    if (!started) return false;
+    try {
+      const opts = inBookOptions(fenNow);
+      return !opts || opts.length === 0;
+    } catch {
+      return false;
+    }
+  }, [started, fenNow, book.positions]);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -731,143 +741,119 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
       }
       setIsUndoing(false);
       setStatus('Variante aplicada.');
-      force(x => x + 1);
     }, 500);
   };
 
   return (
-    <div className="trainer" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'nowrap', gap: 16, alignItems: 'flex-start', width: '100%', maxWidth: 'none' }}>
-      <div ref={leftRef} style={{ flex: '0 0 auto', width: boardWidth + BTN_COL_W + 8 }}>
-        <div style={{ display: 'flex', flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
-          <div className="controls-col" style={{ width: BTN_COL_W, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <button style={iconBtnStyle} title="Jugar con Blancas" aria-label="Jugar con Blancas" onClick={() => reset('white')}>♔</button>
-            <button style={iconBtnStyle} title="Jugar con Negras" aria-label="Jugar con Negras" onClick={() => reset('black')}>♚</button>
-            <button style={iconBtnStyle} title="Ayuda" aria-label="Ayuda" onClick={helpMove} disabled={!started || !isUsersTurnNow() || isUndoing}>❓</button>
-            <button
-              style={{ ...iconBtnStyle, background: showArrows ? '#eef' : '#fff' }}
-              title={showArrows ? 'Ocultar flechas/casillas de comentarios' : 'Mostrar flechas/casillas de comentarios'}
-              aria-label="Toggle flechas"
-              onClick={() => setShowArrows(s => !s)}
-            >➤</button>
-            <button style={iconBtnStyle} title="Atrás 1" aria-label="Atrás 1" onClick={undoBlackReplayVariant} disabled={!started || isUndoing}>⟵</button>
-            <button style={iconBtnStyle} title="Atrás 2" aria-label="Atrás 2" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
-            <button style={iconBtnStyle} title="Reiniciar" aria-label="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+    <div className="trainer">
+      <div className="left-col">
+        <div className="moves-panel">
+          <div className="panel-header">
+            <h3 className="panel-title">Jugadas</h3>
+            <div className="panel-status" title={evalTooltip}>{evalDisplay}</div>
           </div>
-          <div className="board" style={{ position: 'relative', width: boardWidth, height: boardWidth }}>
-            <Chessboard
-              position={chessRef.current.fen()}
-              boardOrientation={orientation}
-              onPieceDrop={onPieceDrop}
-              customSquareStyles={squareStyles}
-              customArrows={customArrows}
-              boardWidth={boardWidth}
-              customBoardStyle={{ width: boardWidth, maxWidth: '100%' }}
+          <ol className="moves-log">
+            {logLines.map(line => (
+              <li key={line.moveNumber}>
+                <span className="move-number">{line.moveNumber}.</span>
+                <span className="move-white">
+                  {line.white ? (
+                    <>
+                      {line.white.san}
+                      {line.white.pct != null && <span className="move-pct" onClick={() => editPct('w', line)} title="Editar porcentaje">({Math.round(line.white.pct)}%)</span>}
+                    </>
+                  ) : '...'}
+                </span>
+                <span className="move-black">
+                  {line.black ? (
+                    <>
+                      {line.black.san}
+                      {line.black.pct != null && <span className="move-pct" onClick={() => editPct('b', line)} title="Editar porcentaje">({Math.round(line.black.pct)}%)</span>}
+                    </>
+                  ) : ''}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+
+      <div className="board-area">
+        <div className="controls-col">
+          <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
+          <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
+          <button className="icon-button" title="Ayuda" onClick={helpMove} disabled={!started || !isUsersTurnNow() || isUndoing}>❓</button>
+          <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
+          <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
+          <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
+          <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+        </div>
+        <div className="board-container" style={{ width: boardWidth }}>
+          <Chessboard
+            position={chessRef.current.fen()}
+            boardOrientation={orientation}
+            onPieceDrop={onPieceDrop}
+            customSquareStyles={squareStyles}
+            customArrows={customArrows}
+            boardWidth={boardWidth}
+          />
+          {noBookNow && (
+            <div
+              className="board-overlay board-overlay--no-book"
+              title="Fin de línea: no hay más jugadas en el libro"
             />
+          )}
+        </div>
+      </div>
+
+      <div className="right-col">
+        <div className="comments-panel">
+          <div className="panel-header">
+            <h3 className="panel-title">Comentarios del Estudio</h3>
+          </div>
+          <div className="panel-content">
+            {commentsPanelItems.length ? (
+              <ul>
+                {commentsPanelItems.map((it, idx) => (
+                  <li key={`${it.label}-${idx}`}>
+                    <button className="small-icon-button" title="Editar comentario" onClick={() => editComment(it)}>✎</button>
+                    <div className="comment-text">
+                      <strong>{it.label} (J{it.moveNumber}, {it.san}):</strong> {it.text}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : <span className="placeholder">—</span>}
+          </div>
+        </div>
+
+        <div className="variants-panel">
+          <div className="panel-header">
+            <h3 className="panel-title">Variantes desde {lastMoveMeta?.san || '...'}</h3>
+          </div>
+          <div className="panel-content">
+            {variantsPanel && variantsPanel.items.length > 0 ? (
+              <ul>
+                {variantsPanel.items.map(v => (
+                  <li key={v.uci}>
+                    <div className="variant-info">
+                      <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
+                      <span>{v.san}</span>
+                    </div>
+                    <div className="variant-pct">
+                      <strong onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)} title="Editar porcentaje">{Math.round(v.pct)}%</strong>
+                    </div>
+                  </li>
+                ))}
+                <li className="variant-others">
+                  <span>Otras</span>
+                  <strong>{variantsPanel.othersPct}%</strong>
+                </li>
+              </ul>
+            ) : <span className="placeholder">—</span>}
           </div>
         </div>
       </div>
-      <aside className="debug" style={{ flex: '1 1 0', maxWidth: 'none' }}>
-        <div style={{ marginBottom: 8 }}>
-          <strong>Evaluación (Stockfish):</strong>{' '}
-          {evalDisplay === 'N/R' ? (
-            <span title={evalTooltip} style={{ textDecoration: 'underline dotted', cursor: 'help' }}>N/R</span>
-          ) : (
-            <span title={evalTooltip}>{evalDisplay}</span>
-          )}
-        </div>
-        <div style={{ marginBottom: 8 }}>
-          <strong>Fallos fuera de libro:</strong> {failCount}
-        </div>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'stretch' }}>
-          <div style={{ flex: '0 0 auto', width: 'fit-content', maxWidth: '50%' }}>
-            <div style={{ marginBottom: 4 }}>
-              <strong>Registro de jugadas</strong>
-            </div>
-            <ul style={{ maxHeight: '60vh', overflowY: 'auto', display: 'flex', flexDirection: 'column-reverse', margin: 0, paddingLeft: 0, listStyle: 'none' as const }}>
-              {logLines.map((l) => (
-                <li key={l.moveNumber} style={{ display: 'grid', gridTemplateColumns: '3.5em 10.5em 10.5em', columnGap: 8, alignItems: 'baseline', fontFamily: 'inherit' }}>
-                  <span style={{ opacity: 0.7 }}>{l.moveNumber}.</span>
-                  <span style={{ display: 'grid', gridTemplateColumns: '1fr auto', columnGap: 6, alignItems: 'baseline' }}>
-                    {l.white ? (
-                      <>
-                        <span>{l.white.san}</span>
-                        {l.white.pct != null ? (
-                          <span style={{ ...pctClickableStyle, textAlign: 'right' }} title="Editar porcentaje" onClick={() => editPct('w', l)}>
-                            ({l.white.pct.toFixed(0)}%)
-                          </span>
-                        ) : null}
-                      </>
-                    ) : ''}
-                  </span>
-                  <span style={{ display: 'grid', gridTemplateColumns: '1fr auto', columnGap: 6, alignItems: 'baseline' }}>
-                    {l.black ? (
-                      <>
-                        <span>{l.black.san}</span>
-                        {l.black.pct != null ? (
-                          <span style={{ ...pctClickableStyle, textAlign: 'right' }} title="Editar porcentaje" onClick={() => editPct('b', l)}>
-                            ({l.black.pct.toFixed(0)}%)
-                          </span>
-                        ) : null}
-                      </>
-                    ) : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div style={{ flex: '1 1 0', minWidth: 0 }}>
-            <div style={{ marginBottom: 4 }}>
-              <strong>Variantes</strong>
-              {lastMoveMeta ? <span style={{ opacity: 0.7 }}> — último: {lastMoveMeta.san}</span> : null}
-            </div>
-            <div style={{ marginBottom: 8, maxHeight: '30vh', overflowY: 'auto', background: '#fafafa', border: '1px solid #eee', borderRadius: 4, padding: 8 }}>
-              {variantsPanel ? (
-                <ul style={{ listStyle: 'none', paddingLeft: 0, margin: 0 }}>
-                  {variantsPanel.items.map((v) => (
-                    <li key={v.uci} style={{ display: 'grid', gridTemplateColumns: '1fr 90px', alignItems: 'center', gap: 8, padding: '2px 0' }}>
-                      <span>{v.san}</span>
-                      <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
-                        {(v.pct > 0 && v.pct < 100) ? (
-                          <button
-                            style={smallIconBtnStyle}
-                            title="Forzar variante (atrás 1 + aplicar)"
-                            aria-label="Forzar variante"
-                            onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}
-                            disabled={!started || isUndoing || !canForceNow}
-                          >▶</button>
-                        ) : null}
-                        <button style={smallIconBtnStyle} title="Editar porcentaje" onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)}>✎</button>
-                        <strong style={{ display: 'inline-block', minWidth: '3ch', textAlign: 'right' }}>{Math.round(v.pct)}%</strong>
-                      </span>
-                    </li>
-                  ))}
-                  <li key="otros" style={{ display: 'grid', gridTemplateColumns: '1fr 90px', alignItems: 'center', gap: 8, padding: '2px 0', opacity: 0.85 }}>
-                    <span>otros</span>
-                    <strong style={{ display: 'inline-block', minWidth: '3ch', textAlign: 'right' }}>{variantsPanel.othersPct}%</strong>
-                  </li>
-                </ul>
-              ) : '—'}
-            </div>
-            <div style={{ marginBottom: 4 }}>
-              <strong>Comentarios del estudio</strong>
-            </div>
-            <div style={{ maxHeight: '60vh', overflowY: 'auto', whiteSpace: 'pre-wrap', background: '#fafafa', border: '1px solid #eee', borderRadius: 4, padding: 8 }}>
-              {commentsPanelItems.length ? (
-                <ul style={{ listStyle: 'none', paddingLeft: 0, margin: 0 }}>
-                  {commentsPanelItems.map((it, idx) => (
-                    <li key={`${it.label}-${idx}`} style={{ marginBottom: 8, display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-                      <button style={smallIconBtnStyle} title="Editar comentario" onClick={() => editComment(it)}>✎</button>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <strong>{it.label}:</strong> {`${it.moveNumber}. ${it.san}`} — {it.text}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : '—'}
-            </div>
-          </div>
-        </div>
-      </aside>
     </div>
   );
 }
