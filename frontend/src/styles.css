@@ -457,6 +457,48 @@ button:disabled, .import-options.disabled {
   );
 }
 
+/* --- Promotion chooser (user selection when multiple options) --- */
+.promotion-chooser {
+  position: absolute;
+  z-index: 3; /* above overlays */
+  pointer-events: none; /* container is transparent, card handles events */
+}
+
+.promotion-chooser-card {
+  pointer-events: auto;
+  display: flex;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 6px;
+  box-shadow: 0 6px 12px rgba(0,0,0,0.15);
+}
+
+.promotion-chooser-btn {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.promotion-chooser-btn:hover {
+  background: var(--bg-panel-light);
+  border-color: #9ca3af; /* Slate 400 */
+}
+
+.promotion-chooser-btn .icon {
+  font-size: 20px;
+  line-height: 1;
+}
+
 /* --- Icon Buttons --- */
 .icon-button {
   width: 44px;

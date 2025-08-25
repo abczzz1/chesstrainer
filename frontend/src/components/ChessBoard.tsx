@@ -22,6 +22,9 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   const leftRef = useRef<HTMLDivElement | null>(null);
   const [boardWidth, setBoardWidth] = useState<number>(480);
   const [showArrows, setShowArrows] = useState<boolean>(false);
+  const [helpArrows, setHelpArrows] = useState<Arrow[]>([]);
+  // Selector de promoción (cuando hay varias opciones para el mismo from->to)
+  const [promotionPrompt, setPromotionPrompt] = useState<null | { from: string; to: string; options: MoveOption[] }>(null);
   // Mapa de movimientos rechazados por FEN clave (posición antes de mover negras)
   const rejectedRef = useRef<Record<string, Set<string>>>({});
   // Evaluación de Stockfish para el FEN actual
@@ -467,21 +470,16 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
       setStatus('Ayuda no disponible: fuera de libro.');
       return;
     }
-    // Elegir la jugada más probable (determinista)
-    const best = opts.reduce((a, b) => (b.weight > a.weight ? b : a), opts[0]);
-    const mv = applyMoveUci(best.uci);
-    if (!mv) {
-      setStatus('No se pudo aplicar la ayuda.');
-      return;
+    // Mostrar flechas para todas las jugadas de libro disponibles
+    const arrows: Arrow[] = [];
+    for (const o of opts) {
+      const p = parseUci(o.uci);
+      if (!p) continue;
+      arrows.push([p.from as Square, p.to as Square, '#3498db']);
     }
     setFailCount(c => c + 1);
-    setStatus(`Ayuda: ${toSpanishSAN(best.san)}`);
-    force(x => x + 1);
-    setTimeout(() => {
-      chessRef.current.undo();
-      force(x => x + 1);
-      setStatus('Intenta tú ahora.');
-    }, 600);
+    setHelpArrows(arrows);
+    setStatus('Ayuda: flechas mostradas.');
   };
 
   const onPieceDrop = (sourceSquare: string, targetSquare: string, _piece: string) => {
@@ -489,11 +487,12 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
     const beforeFen = chessRef.current.fen();
     const keyBefore = fenKeyFromFull(beforeFen);
     const opts = positions[keyBefore] ?? [];
-    // Construye UCI tentativa (promoción por defecto a dama)
+    // Construye UCI tentativa y contempla todas las promociones
     const tentativeUci = `${sourceSquare}${targetSquare}`;
-    const candidates = [tentativeUci, `${tentativeUci}q`];
-    const matched = opts.find(o => candidates.includes(o.uci));
-    if (!matched) {
+    const promoSuffixes = ['q', 'r', 'b', 'n'];
+    const candidates = [tentativeUci, ...promoSuffixes.map(s => `${tentativeUci}${s}`)];
+    const matching = opts.filter(o => candidates.includes(o.uci));
+    if (matching.length === 0) {
       setInvalidSquare(targetSquare);
       setStatus('Fuera de libro. Intenta otra jugada.');
       setFailCount(c => c + 1);
@@ -501,21 +500,28 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
       setTimeout(() => setInvalidSquare(null), 600);
       return false;
     }
-    // Aplicar la jugada válida
-    const mv = applyMoveUci(matched.uci);
-    if (!mv) {
-      setStatus('No se pudo aplicar la jugada.');
-      return false;
+    if (matching.length === 1) {
+      // Aplicar directamente si solo hay una opción válida
+      const matched = matching[0];
+      const mv = applyMoveUci(matched.uci);
+      if (!mv) {
+        setStatus('No se pudo aplicar la jugada.');
+        return false;
+      }
+      const moveNum = fullmoveFromFen(beforeFen);
+      updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, undefined, matched.comment, { fenKey: keyBefore, uci: matched.uci });
+      setStatus('Tu jugada registrada.');
+      force(x => x + 1);
+      // Responder con la máquina si ahora es su turno
+      setTimeout(() => {
+        if (!isUsersTurnNow()) computerMove();
+      }, 120);
+      return true;
     }
-    const moveNum = fullmoveFromFen(beforeFen);
-    updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, undefined, matched.comment, { fenKey: keyBefore, uci: matched.uci });
-    setStatus('Tu jugada registrada.');
-    force(x => x + 1);
-    // Responder con la máquina si ahora es su turno
-    setTimeout(() => {
-      if (!isUsersTurnNow()) computerMove();
-    }, 120);
-    return true;
+    // Varias opciones (típicamente promoción). Mostrar selector y esperar elección
+    setPromotionPrompt({ from: sourceSquare, to: targetSquare, options: matching });
+    setStatus('Elige pieza de promoción.');
+    return false; // snapback, luego aplicamos por código según elección
   };
 
   // Se omite la lista de opciones de libro en la posición actual para no revelar el próximo movimiento.
@@ -618,9 +624,9 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
   }, [lastMoveMeta, book.positions]);
 
   // Datos nativos para react-chessboard: flechas y estilos de casillas desde comentarios
-  const { customArrows, overlaySquareStyles } = useMemo(() => {
+  const { commentArrows, overlaySquareStyles } = useMemo(() => {
     if (!showArrows) {
-      return { customArrows: [] as Arrow[], overlaySquareStyles: {} as Record<string, Record<string, string | number>> };
+      return { commentArrows: [] as Arrow[], overlaySquareStyles: {} as Record<string, Record<string, string | number>> };
     }
     const fenNow = chessRef.current.fen();
     const fenKey = fenKeyFromFull(fenNow);
@@ -643,7 +649,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
         }
       }
     }
-    return { customArrows: arrows, overlaySquareStyles: sqStyles };
+    return { commentArrows: arrows, overlaySquareStyles: sqStyles };
   }, [showArrows, book.positions, logLines]);
 
   const squareStyles = useMemo<Record<string, Record<string, string | number>>>(() => {
@@ -652,6 +658,8 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
 
   // Pedir evaluación a Stockfish cuando cambie el FEN
   const fenNow = chessRef.current.fen();
+  // Limpiar flechas de ayuda cuando la posición cambie
+  useEffect(() => { setHelpArrows([]); }, [fenNow]);
   // Fin de línea: no hay más jugadas de libro en la posición actual
   const noBookNow = React.useMemo(() => {
     if (!started) return false;
@@ -794,7 +802,7 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
             boardOrientation={orientation}
             onPieceDrop={onPieceDrop}
             customSquareStyles={squareStyles}
-            customArrows={customArrows}
+            customArrows={[...helpArrows, ...commentArrows]}
             boardWidth={boardWidth}
           />
           {noBookNow && (
@@ -803,6 +811,45 @@ export function ChessTrainerBoard({ book }: { book: BookRow }) {
               title="Fin de línea: no hay más jugadas en el libro"
             />
           )}
+          {promotionPrompt && (() => {
+            const { to, from, options } = promotionPrompt;
+            const anchor = squareTopLeft(to);
+            const order: Array<{ p: 'q'|'r'|'b'|'n'; label: string; icon: string }> = [
+              { p: 'q', label: 'Dama', icon: '♕' },
+              { p: 'r', label: 'Torre', icon: '♖' },
+              { p: 'b', label: 'Alfil', icon: '♗' },
+              { p: 'n', label: 'Caballo', icon: '♘' },
+            ];
+            const handleChoose = (p: 'q'|'r'|'b'|'n') => {
+              const uci = `${from}${to}${p}`;
+              const matched = options.find(o => o.uci === uci) || options[0];
+              const fenBefore2 = chessRef.current.fen();
+              const keyBefore2 = fenKeyFromFull(fenBefore2);
+              const mv = applyMoveUci(matched.uci);
+              if (!mv) { setStatus('No se pudo aplicar la jugada.'); setPromotionPrompt(null); return; }
+              const moveNum = fullmoveFromFen(fenBefore2);
+              updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, undefined, matched.comment, { fenKey: keyBefore2, uci: matched.uci });
+              setPromotionPrompt(null);
+              setStatus('Tu jugada registrada.');
+              force(x => x + 1);
+              setTimeout(() => { if (!isUsersTurnNow()) computerMove(); }, 120);
+            };
+            return (
+              <div className="promotion-chooser" style={{ left: anchor.x + 6, top: anchor.y + 6 }}>
+                <div className="promotion-chooser-card">
+                  {order.map(({ p, label, icon }) => {
+                    const available = options.some(o => o.uci === `${from}${to}${p}`);
+                    if (!available) return null;
+                    return (
+                      <button key={p} className="promotion-chooser-btn" onClick={() => handleChoose(p)} title={label}>
+                        <span className="icon">{icon}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
