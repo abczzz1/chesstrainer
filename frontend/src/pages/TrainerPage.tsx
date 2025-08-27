@@ -63,7 +63,7 @@ export function TrainerPage() {
     <>
       <div className="main-container">
         {selected ? (
-          <main className="content">
+          <main className="content content-scroll">
             <div className="trainer-shell">
               <ChessTrainerBoard
                 book={selected}

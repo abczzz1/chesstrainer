@@ -15,7 +15,7 @@ export function ImportDebug(props: {
     }}>
       <div style={{
         width: 'min(900px, 90vw)', height: 'min(70vh, 700px)',
-        background: 'white', borderRadius: 8, boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
+        background: 'white', color: '#111827', borderRadius: 8, boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
         display: 'flex', flexDirection: 'column'
       }}>
         <div style={{ padding: '12px 16px', borderBottom: '1px solid #eee', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

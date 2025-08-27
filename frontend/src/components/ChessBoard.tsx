@@ -241,8 +241,15 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     const measure = () => {
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
       // Ocupa ~35% del ancho de la ventana, con límites razonables
-      const target = Math.floor(Math.max(320, Math.min(560, vw * 0.35)));
-      setBoardWidth(target);
+      if (vw <= 820) {
+        // En una sola columna: ocupar casi todo el ancho menos un margen lateral
+        const margin = 24; // coincide con padding lateral de .content
+        const target = Math.floor(Math.max(280, vw - margin * 2));
+        setBoardWidth(target);
+      } else {
+        const target = Math.floor(Math.max(320, Math.min(560, vw * 0.35)));
+        setBoardWidth(target);
+      }
     };
     measure();
     window.addEventListener('resize', measure);
@@ -880,6 +887,22 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     }, 500);
   };
 
+  // Atajo de teclado: Flecha Izquierda => "Deshacer jugada del ordenador" (atrás 1)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return; // no interceptar cuando se escribe en campos
+      }
+      if (!started || isUndoing || !canForceNow) return;
+      e.preventDefault();
+      undoBlackReplayVariant();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [started, isUndoing, canForceNow]);
+
   return (
     <div className="trainer">
       <div className="left-col">
@@ -917,13 +940,15 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
 
       <div className="board-area">
         <div className="controls-col">
-          <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
-          <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
-          <button className="icon-button" title="Ayuda" onClick={helpMove} disabled={!started || !isUsersTurnNow() || isUndoing}>❓</button>
-          <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
-          <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
-          <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
-          <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+          <div className="controls-row">
+            <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
+            <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
+            <button className="icon-button" title="Ayuda" onClick={helpMove} disabled={!started || !isUsersTurnNow() || isUndoing}>❓</button>
+            <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
+            <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
+            <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
+            <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+          </div>
         </div>
         <div className="board-container" style={{ width: boardWidth }}>
           <Chessboard
