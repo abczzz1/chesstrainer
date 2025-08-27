@@ -587,10 +587,10 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
   // Utilidades para overlay SVG de flechas/casillas
   const colorMap = { G: '#2ecc71', Y: '#f1c40f', R: '#e74c3c', B: '#3498db' } as const;
   const rgbaOverlayMap = {
-    G: 'rgba(46, 204, 113, 0.18)',
-    Y: 'rgba(241, 196, 15, 0.18)',
-    R: 'rgba(231, 76, 60, 0.18)',
-    B: 'rgba(52, 152, 219, 0.18)',
+    G: 'rgba(46, 204, 113, 0.9)',
+    Y: 'rgba(241, 196, 15, 0.9)',
+    R: 'rgba(231, 76, 60, 0.9)',
+    B: 'rgba(52, 152, 219, 0.9)',
   } as const;
   // Mapear NAGs a símbolos visuales y tono (positivo/negativo/mixto)
   const nagSymbolOf = (nags?: number[]): { text: string; tone: 'pos' | 'neg' | 'mix' } | null => {
@@ -746,8 +746,13 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       if (parsed.squares.length) {
         for (const s of parsed.squares) {
           const rgba = rgbaOverlayMap[s.colorKey];
-          // aplicar capa semitransparente sobre la casilla
-          sqStyles[s.sq] = { ...(sqStyles[s.sq] || {}), boxShadow: `inset 0 0 0 9999px ${rgba}` };
+          // Anillo circular tangente al borde de la casilla, 5px de grosor, centro transparente
+          const thicknessPx = 5;
+          const circle = `radial-gradient(circle closest-side at 50% 50%, rgba(0,0,0,0) calc(100% - ${thicknessPx}px), ${rgba} calc(100% - ${thicknessPx}px), ${rgba} 100%, rgba(0,0,0,0) 100%)`;
+          const prev = sqStyles[s.sq] || {};
+          const prevBg = (prev.backgroundImage as string | undefined) || '';
+          const backgroundImage = prevBg ? `${prevBg}, ${circle}` : circle;
+          sqStyles[s.sq] = { ...prev, backgroundImage };
         }
       }
     }
