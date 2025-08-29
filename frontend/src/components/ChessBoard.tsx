@@ -6,6 +6,9 @@ import { fenKeyFromFull, parseUci } from '../lib/chessUtils';
 import { BookRow, MoveOption, BookPositions } from '../lib/book';
 import { updateBook } from '../lib/db';
 import { getStockfishEval, EngineEval } from '../lib/stockfishClient';
+import { getExplorerMovesByFen } from '../lib/lichessExplorer';
+import type { LichessEnrichOptions } from '../lib/lichessExplorer';
+import { playMoveSound, playEndMassSound } from '../lib/sound';
 
 export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookSelector?: React.ReactNode }) {
   const [orientation, setOrientation] = useState<'white' | 'black'>('white');
@@ -26,12 +29,25 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
   const [helpArrows, setHelpArrows] = useState<Arrow[]>([]);
   // Selector de promoción (cuando hay varias opciones para el mismo from->to)
   const [promotionPrompt, setPromotionPrompt] = useState<null | { from: string; to: string; options: MoveOption[] }>(null);
+  // Selector de promoción para modo MASA (basado en jugadas legales, no en libro)
+  const [promotionPromptMass, setPromotionPromptMass] = useState<null | { from: string; to: string; promos: Array<'q'|'r'|'b'|'n'> }>(null);
   // Mapa de movimientos rechazados por FEN clave (posición antes de mover negras)
   const rejectedRef = useRef<Record<string, Set<string>>>({});
   // Evaluación de Stockfish para el FEN actual
   const [engineEval, setEngineEval] = useState<EngineEval | null>(null);
   const [evalDisplay, setEvalDisplay] = useState<React.ReactNode>('N/R');
   const [evalTooltip, setEvalTooltip] = useState<string>('No Response from Stockfish');
+
+  // Modo "Jugar contra la masa" (Explorer de Lichess)
+  const [massMode, setMassMode] = useState<boolean>(false);
+  const [massOpts, setMassOpts] = useState<LichessEnrichOptions>({ dataset: 'lichess', speeds: ['rapid', 'classical'] });
+  const massCacheRef = useRef<Record<string, { ts: number; moves: { uci: string; p: number; san: string }[] }>>({});
+  // Panel de variantes para MASA: distribución + info de r y fuente
+  const [massPanel, setMassPanel] = useState<null | { fenKey: string; items: { san: string; uci: string; pct: number }[]; rInfo?: string; sourceInfo?: string; fromSan?: string }>(null);
+  const [massEnded, setMassEnded] = useState<boolean>(false);
+  const [massError, setMassError] = useState<string | null>(null);
+  const [massRetrying, setMassRetrying] = useState<boolean>(false);
+  const massLoadStartRef = useRef<number | null>(null);
 
   const [stickyBadgeW, setStickyBadgeW] = useState<null | BadgeRef>(null);
   const [stickyBadgeB, setStickyBadgeB] = useState<null | BadgeRef>(null);
@@ -45,10 +61,26 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     let out = s.replace(/\[%[\s\S]*?\]/g, '');
     // Eliminar bloques { ... } que sean símbolos auxiliares
     out = out.replace(/\{[^}]*\}/g, '');
-    // Colapsar espacios
-    out = out.replace(/\s+/g, ' ').trim();
+    // Normalizar EOL y colapsar espacios por línea, preservando saltos de línea
+    out = out.replace(/\r\n?/g, '\n');
+    out = out.replace(/[ \t]+/g, ' ');
+    out = out
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.length > 0)
+      .join('\n');
     return out;
   };
+
+  // Limpiar caché cuando cambian los filtros de Explorer
+  useEffect(() => {
+    massCacheRef.current = {};
+    setMassError(null);
+  }, [massOpts.dataset, (massOpts.speeds || []).join(','), (massOpts.ratings || []).join(',')]);
+  // Salir de modo masa: limpiar panel y resetear fin de masa
+  useEffect(() => {
+    if (!massMode) { setMassPanel(null); setMassEnded(false); setMassError(null); }
+  }, [massMode]);
 
   // Extrae flechas (cal) y casillas coloreadas (csl) de un comentario
   type ParsedArrow = { from: string; to: string; colorKey: 'G' | 'Y' | 'R' | 'B' };
@@ -113,6 +145,8 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       return;
     }
     setIsUndoing(true);
+    // Si el modo Masa había finalizado, al deshacer reactivamos el flujo normal (quitar overlay)
+    if (massMode && massEnded) setMassEnded(false);
     const undone = chessRef.current.undo() as any;
     if (!undone) { setIsUndoing(false); return; }
     removeLastFromLog(engineColor);
@@ -123,6 +157,14 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     const fenKey = fenKeyFromFull(fenAfterUndo);
     // Registrar esta jugada como rechazada para esta posición
     addRejectedForFen(fenKey, prevUci);
+    // En modo MASA: volver a tirar evitando las ya rechazadas
+    if (massMode) {
+      setTimeout(async () => {
+        await computerMoveMass();
+        setIsUndoing(false);
+      }, 500);
+      return;
+    }
     setTimeout(() => {
       const fenNow = chessRef.current.fen();
       const optsRaw = inBookOptions(fenNow) || [];
@@ -166,6 +208,8 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     const histLen = (chessRef.current.history({ verbose: true } as any) || []).length;
     if (histLen === 0) return;
     setIsUndoing(true);
+    // Al deshacer tras fin de Masa, quitar overlay y permitir continuar
+    if (massMode && massEnded) setMassEnded(false);
     // Paso 1: deshacer última jugada (visible)
     const m1 = chessRef.current.undo() as any;
     if (m1) {
@@ -181,6 +225,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       }
       setStatus('Deshecho.');
       setIsUndoing(false);
+      setMassPanel(null);
       force(x => x + 1);
     }, 500);
   };
@@ -391,10 +436,13 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     setStickyBadgeW(null);
     setStickyBadgeB(null);
     rejectedRef.current = {};
+    setMassPanel(null);
+    setMassEnded(false);
+    setMassError(null);
     force(x => x + 1);
     if (color === 'black') {
       // Si el usuario juega con negras, la máquina (blancas) mueve primero
-      setTimeout(() => computerMove(), 100);
+      setTimeout(() => { massMode ? computerMoveMass() : computerMove(); }, 100);
     }
   };
 
@@ -440,7 +488,66 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     const m = parseUci(uci);
     if (!m) return null;
     try {
-      return chessRef.current.move(m);
+      const mv = chessRef.current.move(m);
+      if (mv) { try { playMoveSound(); } catch {} }
+      return mv;
+    } catch {
+      return null;
+    }
+  };
+
+  // Masa: distribución por FEN con caché simple
+  // Devuelve también si hubo error de API (timeout/red) y NO hay caché utilizable
+  const getMassDistribution = async (fenFull: string): Promise<{ moves: { uci: string; p: number; san: string }[]; error: boolean }> => {
+    const key = fenKeyFromFull(fenFull);
+    const cached = massCacheRef.current[key];
+    // TTL de caché: 5 minutos
+    const TTL_MS = 5 * 60 * 1000;
+    if (cached && cached.moves && cached.moves.length && (Date.now() - cached.ts) < TTL_MS) {
+      return { moves: cached.moves, error: false };
+    }
+    // Helper de timeout
+    const withTimeout = async <T,>(p: Promise<T>, ms: number): Promise<T | undefined> => {
+      return await new Promise<T | undefined>((resolve) => {
+        let done = false;
+        const t = setTimeout(() => { if (!done) resolve(undefined); }, ms);
+        p.then(v => { if (!done) { done = true; clearTimeout(t); resolve(v); } }).catch(() => { if (!done) { done = true; clearTimeout(t); resolve(undefined); } });
+      });
+    };
+    const res = await withTimeout(getExplorerMovesByFen(fenFull, massOpts), 6000);
+    const hasApiError = !res; // timeout/error
+    const moves = (res && (res as any).moves) ? (res as any).moves as Array<{ uci: string; p: number; san: string }> : [];
+    if ((!moves || moves.length === 0)) {
+      if (cached && cached.moves && cached.moves.length) {
+        // Fallback a caché caducada si la API no responde o no hay datos
+        return { moves: cached.moves, error: false };
+      }
+      if (hasApiError) return { moves: [], error: true };
+      return { moves: [], error: false };
+    }
+    const mapped = moves.map(m => ({ uci: m.uci, p: m.p, san: m.san }));
+    massCacheRef.current[key] = { ts: Date.now(), moves: mapped };
+    return { moves: mapped, error: false };
+  };
+
+  const pickWeightedByP = (arr: { p: number }[]): number => {
+    const sum = arr.reduce((s, a) => s + (a.p || 0), 0);
+    if (sum <= 0) return Math.floor(Math.random() * arr.length);
+    const r = Math.random() * sum;
+    let acc = 0;
+    for (let i = 0; i < arr.length; i++) {
+      acc += arr[i].p || 0;
+      if (r <= acc) return i;
+    }
+    return arr.length - 1;
+  };
+
+  const randomLegalMoveUci = (): string | null => {
+    try {
+      const moves = chessRef.current.moves({ verbose: true } as any) as any[];
+      if (!moves || moves.length === 0) return null;
+      const m = moves[Math.floor(Math.random() * moves.length)];
+      return `${m.from}${m.to}${m.promotion || ''}`;
     } catch {
       return null;
     }
@@ -471,10 +578,102 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     force(x => x + 1);
   };
 
+  const computerMoveMass = async () => {
+    if (massRetrying) return;
+    const fenBefore = chessRef.current.fen();
+    setMassError(null);
+    setStatus('Esperando la jugada de la masa…');
+    setMassRetrying(true);
+    massLoadStartRef.current = Date.now();
+    try {
+      const fenKey = fenKeyFromFull(fenBefore);
+      const distRes = await getMassDistribution(fenBefore);
+      if (distRes.error) {
+        setMassPanel(null);
+        setStatus('Error consultando a Lichess Explorer.');
+        setMassError('No se pudo consultar al Explorer (timeout o red).');
+        return;
+      }
+      const dist = distRes.moves;
+      let choiceUci: string | null = null;
+      let choicePct: number | undefined = undefined;
+      if (dist && dist.length > 0) {
+        // Mostrar siempre la distribución completa en el panel
+        const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
+        const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
+        const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
+        const items = dist.map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, pct: (m.p || 0) * 100 }));
+        const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
+        const hist = chessRef.current.history({ verbose: true } as any) as any[];
+        const fromSan = (hist && hist.length > 0) ? toSpanishSAN(hist[hist.length - 1].san) : undefined;
+        // Filtrar candidatas según rechazadas
+        const rej = rejectedRef.current[fenKey];
+        const candidates = (!rej || rej.size === 0) ? dist : dist.filter(m => !rej.has(m.uci));
+        if (!candidates.length) {
+          setMassPanel({ fenKey, items, sourceInfo, fromSan });
+          setStatus('No quedan variantes nuevas en esta posición.');
+          return;
+        }
+        const sum = candidates.reduce((s, m) => s + (m.p || 0), 0);
+        let chosenIdx = 0;
+        let rInfo = '';
+        if (sum > 0) {
+          const r = Math.random() * sum;
+          let acc = 0;
+          chosenIdx = candidates.length - 1;
+          for (let i = 0; i < candidates.length; i++) {
+            acc += candidates[i].p || 0;
+            if (r <= acc) { chosenIdx = i; break; }
+          }
+          rInfo = `r=${r.toFixed(6)} sobre suma=${sum.toFixed(6)}`;
+        } else {
+          const r = Math.random();
+          chosenIdx = Math.min(candidates.length - 1, Math.floor(r * candidates.length));
+          rInfo = `rIndex=${r.toFixed(6)} (uniforme en 0..${candidates.length - 1})`;
+        }
+        const choice = candidates[chosenIdx];
+        choiceUci = choice.uci;
+        choicePct = (choice.p || 0) * 100;
+        setMassPanel({ fenKey, items, rInfo, sourceInfo, fromSan });
+        setStatus(`Masa: ${rInfo} -> ${choice.san ? toSpanishSAN(choice.san) : choice.uci}`);
+      } else {
+        // Sin datos del Explorer: finalizar modo MASA (sin inventar jugadas)
+        setMassPanel(null);
+        setStatus('Modo Masa finalizado: Explorer sin datos para esta posición.');
+        setMassEnded(true);
+        try { playEndMassSound(); } catch {}
+        return;
+      }
+      const mv = applyMoveUci(choiceUci);
+      if (!mv) {
+        setStatus('Error aplicando jugada de la masa.');
+        setMassError('No se pudo aplicar la jugada de la masa.');
+        return;
+      }
+      const moveNum = fullmoveFromFen(fenBefore);
+      // No incluir la distribución en el comentario del log: sólo la jugada y su %
+      updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, choicePct, undefined, undefined);
+      force(x => x + 1);
+    } catch {
+      setStatus('Error consultando a Lichess Explorer.');
+      setMassError('Error inesperado consultando al Explorer.');
+    } finally {
+      const start = massLoadStartRef.current ?? Date.now();
+      const elapsed = Date.now() - start;
+      const MIN_MS = 600;
+      const remain = Math.max(0, MIN_MS - elapsed);
+      window.setTimeout(() => { setMassRetrying(false); massLoadStartRef.current = null; }, remain);
+    }
+  };
+
   const helpMove = () => {
     if (!started) return;
     if (!isUsersTurnNow()) {
       setStatus('Ayuda: espera tu turno.');
+      return;
+    }
+    if (massMode) {
+      setStatus('Ayuda no disponible en modo masa.');
       return;
     }
     const fen = chessRef.current.fen();
@@ -498,6 +697,47 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
   const onPieceDrop = (sourceSquare: string, targetSquare: string, _piece: string) => {
     if (!started) return false;
     const beforeFen = chessRef.current.fen();
+    if (massMode) {
+      if (massEnded) {
+        setStatus('Modo Masa finalizado. Reinicia o desactiva el modo Masa.');
+        return false;
+      }
+      // Modo masa: permitir cualquier jugada legal (no restringido al libro)
+      try {
+        const legal = chessRef.current.moves({ verbose: true } as any) as any[];
+        const matching = legal.filter(m => m.from === sourceSquare && m.to === targetSquare);
+        if (matching.length === 0) {
+          setInvalidSquare(targetSquare);
+          setStatus('Jugada ilegal. Intenta otra jugada.');
+          setFailCount(c => c + 1);
+          setTimeout(() => setInvalidSquare(null), 600);
+          return false;
+        }
+        if (matching.length === 1 && !matching[0].promotion) {
+          const uci = `${matching[0].from}${matching[0].to}`;
+          const mv = applyMoveUci(uci);
+          if (!mv) { setStatus('No se pudo aplicar la jugada.'); return false; }
+          const moveNum = fullmoveFromFen(beforeFen);
+          updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, undefined, undefined, undefined);
+          setStatus('Tu jugada registrada.');
+          // Nueva jugada del usuario: limpiar panel de masa previo
+          setMassPanel(null);
+          setMassError(null);
+          force(x => x + 1);
+          setTimeout(() => { if (!isUsersTurnNow()) computerMoveMass(); }, 120);
+          return true;
+        }
+        // Varias opciones (promoción)
+        const promos = Array.from(new Set(matching.map(m => m.promotion).filter(Boolean)));
+        setPromotionPromptMass({ from: sourceSquare, to: targetSquare, promos });
+        setStatus('Elige pieza de promoción.');
+        return false;
+      } catch {
+        setStatus('Error determinando jugadas legales.');
+        return false;
+      }
+    }
+    // Modo entrenamiento (libro)
     const keyBefore = fenKeyFromFull(beforeFen);
     const opts = positions[keyBefore] ?? [];
     // Construye UCI tentativa y contempla todas las promociones
@@ -915,7 +1155,16 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
         <div className="moves-panel">
           <div className="panel-header">
             <h3 className="panel-title">Jugadas</h3>
-            <div className="panel-status" title={evalTooltip}>{evalDisplay}</div>
+            <div className="panel-status" title={evalTooltip} aria-live="polite" aria-busy={massRetrying}>
+              {evalDisplay}
+              {massMode && massRetrying && (
+                <span className="dots dots-sm" role="status" aria-label="Esperando jugada de la masa">
+                  <span className="dot" />
+                  <span className="dot" />
+                  <span className="dot" />
+                </span>
+              )}
+            </div>
           </div>
           <ol className="moves-log">
             {logLines.map(line => (
@@ -926,6 +1175,9 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                     <>
                       {line.white.san}
                       {line.white.pct != null && <span className="move-pct" onClick={() => editPct('w', line)} title="Editar porcentaje">({Math.round(line.white.pct)}%)</span>}
+                      {line.white.comment && line.white.comment.trim() && (
+                        <span className="move-comment">{sanitizeComment(line.white.comment)}</span>
+                      )}
                     </>
                   ) : '...'}
                 </span>
@@ -934,6 +1186,9 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                     <>
                       {line.black.san}
                       {line.black.pct != null && <span className="move-pct" onClick={() => editPct('b', line)} title="Editar porcentaje">({Math.round(line.black.pct)}%)</span>}
+                      {line.black.comment && line.black.comment.trim() && (
+                        <span className="move-comment">{sanitizeComment(line.black.comment)}</span>
+                      )}
                     </>
                   ) : ''}
                 </span>
@@ -948,8 +1203,8 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
           <div className="controls-row">
             <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
             <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
-            <button className="icon-button" title="Ayuda" onClick={helpMove} disabled={!started || !isUsersTurnNow() || isUndoing}>❓</button>
             <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
+            <button className={`icon-button ${massMode ? 'active' : ''}`} title="Jugar contra la masa (Explorer)" onClick={() => setMassMode(m => !m)}>👥</button>
             <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
             <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
             <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
@@ -961,14 +1216,20 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
             boardOrientation={orientation}
             onPieceDrop={onPieceDrop}
             customSquareStyles={squareStyles}
-            customArrows={[...helpArrows, ...commentArrows]}
+            customArrows={massMode ? [...helpArrows] : [...helpArrows, ...commentArrows]}
             boardWidth={boardWidth}
           />
           {nagBadgesEl}
-          {noBookNow && (
+          {noBookNow && !massMode && (
             <div
               className="board-overlay board-overlay--no-book"
               title="Fin de línea: no hay más jugadas en el libro"
+            />
+          )}
+          {massMode && massEnded && (
+            <div
+              className="board-overlay board-overlay--no-book"
+              title="Modo Masa finalizado: Explorer sin datos"
             />
           )}
           {promotionPrompt && (() => {
@@ -1010,54 +1271,193 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
               </div>
             );
           })()}
+          {promotionPromptMass && (() => {
+            const { to, from, promos } = promotionPromptMass;
+            const anchor = squareTopLeft(to);
+            const order: Array<{ p: 'q'|'r'|'b'|'n'; label: string; icon: string }> = [
+              { p: 'q', label: 'Dama', icon: '♕' },
+              { p: 'r', label: 'Torre', icon: '♖' },
+              { p: 'b', label: 'Alfil', icon: '♗' },
+              { p: 'n', label: 'Caballo', icon: '♘' },
+            ];
+            const handleChoose = (p: 'q'|'r'|'b'|'n') => {
+              const uci = `${from}${to}${p}`;
+              const fenBefore2 = chessRef.current.fen();
+              const mv = applyMoveUci(uci);
+              if (!mv) { setStatus('No se pudo aplicar la jugada.'); setPromotionPromptMass(null); return; }
+              const moveNum = fullmoveFromFen(fenBefore2);
+              updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, undefined, undefined, undefined);
+              setPromotionPromptMass(null);
+              setStatus('Tu jugada registrada.');
+              // Nueva jugada del usuario: limpiar panel de masa previo
+              setMassPanel(null);
+              force(x => x + 1);
+              setTimeout(() => { if (!isUsersTurnNow()) computerMoveMass(); }, 120);
+            };
+            return (
+              <div className="promotion-chooser" style={{ left: anchor.x + 6, top: anchor.y + 6 }}>
+                <div className="promotion-chooser-card">
+                  {order.map(({ p, label, icon }) => {
+                    const available = promos.includes(p);
+                    if (!available) return null;
+                    return (
+                      <button key={p} className="promotion-chooser-btn" onClick={() => handleChoose(p)} title={label}>
+                        <span className="icon">{icon}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       <div className="right-col">
-        <div className="comments-panel">
-          <div className="panel-header">
-            <h3 className="panel-title">Comentarios del Estudio</h3>
+        {massMode ? (
+          <div className="comments-panel">
+            <div className="panel-header">
+              <h3 className="panel-title">Masa — Filtros</h3>
+            </div>
+            <div className="panel-content">
+              <div className="mass-controls" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <label><strong>Base:</strong>{' '}
+                  <select value={massOpts.dataset ?? 'lichess'} onChange={e => setMassOpts(o => ({ ...o, dataset: (e.target.value as 'lichess' | 'master') }))}>
+                    <option value="lichess">Lichess</option>
+                    <option value="master">Masters</option>
+                  </select>
+                </label>
+                {(massOpts.dataset ?? 'lichess') !== 'master' && (
+                  <>
+                    <span><strong>Velocidades:</strong></span>
+                    {(['bullet','blitz','rapid','classical'] as const).map(sp => (
+                      <label key={sp} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          type="checkbox"
+                          checked={!!(massOpts.speeds || []).includes(sp)}
+                          onChange={() => setMassOpts(o => {
+                            const curr = new Set(o.speeds || []);
+                            if (curr.has(sp)) curr.delete(sp); else curr.add(sp);
+                            return { ...o, speeds: Array.from(curr) as ('bullet'|'blitz'|'rapid'|'classical')[] };
+                          })}
+                        /> {sp}
+                      </label>
+                    ))}
+                    <span><strong>Elo:</strong></span>
+                    {[1600, 1800, 2000, 2200, 2500].map(r => (
+                      <label key={r} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <input
+                          type="checkbox"
+                          checked={!!(massOpts.ratings || []).includes(r)}
+                          onChange={() => setMassOpts(o => {
+                            const curr = new Set(o.ratings || []);
+                            if (curr.has(r)) curr.delete(r); else curr.add(r);
+                            return { ...o, ratings: Array.from(curr) as number[] };
+                          })}
+                        /> {r}+
+                      </label>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="panel-content">
-            {commentsPanelItems.length ? (
-              <ul>
-                {commentsPanelItems.map((it, idx) => (
-                  <li key={`${it.label}-${idx}`}>
-                    <button className="small-icon-button" title="Editar comentario" onClick={() => editComment(it)}>✎</button>
-                    <div className="comment-text">
-                      <strong>{it.label} (J{it.moveNumber}, {it.san}):</strong> {it.text}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            ) : <span className="placeholder">—</span>}
+        ) : (
+          <div className="comments-panel">
+            <div className="panel-header">
+              <h3 className="panel-title">Comentarios del Estudio</h3>
+            </div>
+            <div className="panel-content">
+              {commentsPanelItems.length ? (
+                <ul>
+                  {commentsPanelItems.map((it, idx) => (
+                    <li key={`${it.label}-${idx}`}>
+                      <button className="small-icon-button" title="Editar comentario" onClick={() => editComment(it)}>✎</button>
+                      <div className="comment-text">
+                        <strong>{it.label} (J{it.moveNumber}, {it.san}):</strong> {it.text}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : <span className="placeholder">—</span>}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="variants-panel">
           <div className="panel-header">
-            <h3 className="panel-title">Variantes desde {lastMoveMeta?.san || '...'}</h3>
+            {massMode ? (
+              <h3 className="panel-title">Variantes (Masa) desde {massPanel?.fromSan || '...'}</h3>
+            ) : (
+              <h3 className="panel-title">Variantes desde {lastMoveMeta?.san || '...'}</h3>
+            )}
           </div>
           <div className="panel-content">
-            {variantsPanel && variantsPanel.items.length > 0 ? (
-              <ul>
-                {variantsPanel.items.map(v => (
-                  <li key={v.uci}>
-                    <div className="variant-info">
-                      <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
-                      <span>{v.san}</span>
-                    </div>
-                    <div className="variant-pct">
-                      <strong onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)} title="Editar porcentaje">{Math.round(v.pct)}%</strong>
-                    </div>
+            {massMode ? (
+              massError ? (
+                <div className="error-box" style={{ background: '#ffecec', border: '1px solid #f5c2c7', color: '#842029', padding: 12, borderRadius: 6 }}>
+                  <div style={{ marginBottom: 8 }}><strong>Error:</strong> {massError}</div>
+                  <button
+                    className="icon-button"
+                    onClick={async () => { if (massRetrying) return; await computerMoveMass(); }}
+                    disabled={massRetrying || massEnded}
+                    aria-busy={massRetrying}
+                    title={massRetrying ? 'Reintentando…' : 'Reintentar'}
+                  >
+                    {massRetrying ? (
+                      <span className="dots" role="status" aria-label="Reintentando">
+                        <span className="dot" />
+                        <span className="dot" />
+                        <span className="dot" />
+                      </span>
+                    ) : 'Reintentar'}
+                  </button>
+                </div>
+              ) : (
+                massPanel && massPanel.items.length > 0 ? (
+                  <>
+                    {(massPanel.sourceInfo || massPanel.rInfo) && (
+                      <div className="variants-meta" style={{ marginBottom: 8, color: '#666', fontSize: 12 }}>
+                        {massPanel.sourceInfo && <div>{massPanel.sourceInfo}</div>}
+                        {massPanel.rInfo && <div>{massPanel.rInfo}</div>}
+                      </div>
+                    )}
+                    <ul>
+                      {massPanel.items.map(v => (
+                        <li key={v.uci}>
+                          <div className="variant-info">
+                            <span>{v.san}</span>
+                          </div>
+                          <div className="variant-pct">
+                            <strong>{Math.round(v.pct)}%</strong>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : <span className="placeholder">—</span>
+              )
+            ) : (
+              variantsPanel && variantsPanel.items.length > 0 ? (
+                <ul>
+                  {variantsPanel.items.map(v => (
+                    <li key={v.uci}>
+                      <div className="variant-info">
+                        <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
+                        <span>{v.san}</span>
+                      </div>
+                      <div className="variant-pct">
+                        <strong onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)} title="Editar porcentaje">{Math.round(v.pct)}%</strong>
+                      </div>
+                    </li>
+                  ))}
+                  <li className="variant-others">
+                    <span>Otras</span>
+                    <strong>{variantsPanel.othersPct}%</strong>
                   </li>
-                ))}
-                <li className="variant-others">
-                  <span>Otras</span>
-                  <strong>{variantsPanel.othersPct}%</strong>
-                </li>
-              </ul>
-            ) : <span className="placeholder">—</span>}
+                </ul>
+              ) : <span className="placeholder">—</span>
+            )}
           </div>
         </div>
       </div>

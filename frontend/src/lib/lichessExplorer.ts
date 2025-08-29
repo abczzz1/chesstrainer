@@ -170,3 +170,37 @@ export async function parsePgnToBookWithLichess(
   const enriched = await enrichPositionsWithLichess(book.positions, opts);
   return { ...book, positions: enriched };
 }
+
+// Obtener distribución de jugadas para una sola posición (FEN) desde el Explorer,
+// normalizada a probabilidades p en [0,1] sobre el total devuelto por la API.
+export async function getExplorerMovesByFen(
+  fen: string,
+  opts: LichessEnrichOptions = {}
+): Promise<{
+  url: string;
+  moves: { uci: string; san: string; total: number; white: number; draws: number; black: number; p: number }[];
+}> {
+  const { moves, url } = await fetchExplorerMoves(fen, opts);
+  if (!moves) return { url, moves: [] };
+  let totalAll = 0;
+  const enriched = moves.map(m => {
+    const total = (m.white || 0) + (m.draws || 0) + (m.black || 0);
+    totalAll += total;
+    return {
+      uci: m.uci,
+      san: m.san,
+      total,
+      white: m.white || 0,
+      draws: m.draws || 0,
+      black: m.black || 0,
+      p: 0,
+    };
+  });
+  if (totalAll > 0) {
+    for (const it of enriched) {
+      it.p = it.total / totalAll;
+    }
+  }
+  enriched.sort((a, b) => b.p - a.p);
+  return { url, moves: enriched };
+}
