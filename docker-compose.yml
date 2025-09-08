@@ -1,0 +1,13 @@
+# ChessTrainer services
+# Auto-started by frontend `npm run dev` (predev script)
+services:
+  engine:
+    image: stockfish:latest
+    ports:
+      - "9000:9000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6

@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "engine:up": "docker compose -f ../docker-compose.yml up -d engine",
+    "engine:down": "docker compose -f ../docker-compose.yml stop engine",
+    "predev": "npm run engine:up",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
