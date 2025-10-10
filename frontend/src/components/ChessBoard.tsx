@@ -48,6 +48,10 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
   const [massError, setMassError] = useState<string | null>(null);
   const [massRetrying, setMassRetrying] = useState<boolean>(false);
   const massLoadStartRef = useRef<number | null>(null);
+  // Referencia de distribución de la Masa en modo Entrenador (solo visual)
+  const [trainerMassRef, setTrainerMassRef] = useState<null | { fenKey: string; items: { san: string; uci: string; p?: number; pct: number }[]; sourceInfo?: string }>(null);
+  // Última tirada usada por el Entrenador (0..100)
+  const [trainerRollInfo, setTrainerRollInfo] = useState<string | null>(null);
 
   const [stickyBadgeW, setStickyBadgeW] = useState<null | BadgeRef>(null);
   const [stickyBadgeB, setStickyBadgeB] = useState<null | BadgeRef>(null);
@@ -81,6 +85,31 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
   useEffect(() => {
     if (!massMode) { setMassPanel(null); setMassEnded(false); setMassError(null); }
   }, [massMode]);
+
+  // En modo Entrenador, obtener referencia de Explorer (Masa) para la POSICIÓN DEL PANEL (última mov)
+  useEffect(() => {
+    if (massMode) { setTrainerMassRef(null); return; }
+    // Hallar el fenKey objetivo como hace lastMoveMeta (pero sin depender de su const)
+    let targetFenKey: string | null = null;
+    for (let i = logLines.length - 1; i >= 0; i--) {
+      const l = logLines[i];
+      if (l.black?.fenKey && l.black?.uci) { targetFenKey = l.black.fenKey; break; }
+      if (l.white?.fenKey && l.white?.uci) { targetFenKey = l.white.fenKey; break; }
+    }
+    if (!targetFenKey) targetFenKey = fenKeyFromFull(chessRef.current.fen());
+    let canceled = false;
+    (async () => {
+      const distRes = await getMassDistribution(targetFenKey!);
+      if (canceled) return;
+      const items = (distRes.moves || []).map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, p: (m.p || 0), pct: (m.p || 0) * 100 }));
+      const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
+      const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
+      const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
+      const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
+      setTrainerMassRef({ fenKey: targetFenKey!, items, sourceInfo });
+    })();
+    return () => { canceled = true; };
+  }, [massMode, logLines.length, massOpts.dataset, (massOpts.speeds || []).join(','), (massOpts.ratings || []).join(',')]);
 
   // Extrae flechas (cal) y casillas coloreadas (csl) de un comentario
   type ParsedArrow = { from: string; to: string; colorKey: 'G' | 'Y' | 'R' | 'B' };
@@ -176,7 +205,32 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       } else if (opts.length === 1) {
         choice = opts[0];
       } else {
-        choice = pickWeightedBySum(opts);
+        // Preferir distribución de Masa restringida a PGN si está disponible
+        const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
+        if (massOk) {
+          const massMap: Record<string, number> = {};
+          for (const it of (trainerMassRef!.items || [])) massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
+          const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
+          if (sumMass > 0) {
+            const norm = Math.random();
+            const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+            setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+            const r = norm * sumMass;
+            let acc = 0;
+            for (const o of opts) { acc += (massMap[o.uci] || 0); if (r <= acc) { choice = o; break; } }
+            if (!choice) choice = opts[opts.length - 1];
+          } else {
+            choice = pickWeightedBySum(opts);
+          }
+        } else {
+          const sum = opts.reduce((s, o) => s + o.weight, 0);
+          const norm = Math.random();
+          const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+          setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+          const r = norm * (sum || 1);
+          let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
+          if (!choice) choice = opts[opts.length - 1];
+        }
       }
       if (!choice) {
         // Si no hay opciones de libro, rehacer la misma si es posible
@@ -472,6 +526,20 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return opts[opts.length - 1];
   };
 
+  // Elegir por pesos externos (mapa uci->peso no normalizado)
+  const pickWeightedFromMap = (opts: MoveOption[], wmap: Record<string, number>): MoveOption => {
+    const weights = opts.map(o => Math.max(0, Number(wmap[o.uci] || 0)));
+    const sum = weights.reduce((s, w) => s + w, 0);
+    if (!(sum > 0)) return pickWeightedBySum(opts);
+    const r = Math.random() * sum;
+    let acc = 0;
+    for (let i = 0; i < opts.length; i++) {
+      acc += weights[i];
+      if (r <= acc) return opts[i];
+    }
+    return opts[opts.length - 1];
+  };
+
   const addRejectedForFen = (fenKey: string, uci: string) => {
     const curr = rejectedRef.current[fenKey] ?? new Set<string>();
     curr.add(uci);
@@ -565,7 +633,40 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       setStatus('La máquina está fuera de libro. Reinicia o elige otro libro.');
       return;
     }
-    const choice = pickWeightedBySum(opts);
+    const fenKey = fenKeyFromFull(fenBefore);
+    // Preferir distribución de Masa restringida a las opciones del PGN si existe
+    let choice: MoveOption | undefined;
+    const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
+    if (massOk) {
+      const massMap: Record<string, number> = {};
+      for (const it of (trainerMassRef!.items || [])) massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
+      const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
+      if (sumMass > 0) {
+        const norm = Math.random();
+        const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+        setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+        const r = norm * sumMass;
+        let acc = 0;
+        for (const o of opts) { acc += (massMap[o.uci] || 0); if (r <= acc) { choice = o; break; } }
+        if (!choice) choice = opts[opts.length - 1];
+      } else {
+        const sum = opts.reduce((s, o) => s + o.weight, 0);
+        const norm = Math.random();
+        const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+        setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+        const r = norm * (sum || 1);
+        let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
+        if (!choice) choice = opts[opts.length - 1];
+      }
+    } else {
+      const sum = opts.reduce((s, o) => s + o.weight, 0);
+      const norm = Math.random();
+      const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+      setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+      const r = norm * (sum || 1);
+      let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
+      if (!choice) choice = opts[opts.length - 1];
+    }
     const mv = applyMoveUci(choice.uci);
     if (!mv) {
       setStatus('Error aplicando jugada de libro.');
@@ -692,6 +793,47 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     setFailCount(c => c + 1);
     setHelpArrows(arrows);
     setStatus('Ayuda: flechas mostradas.');
+  };
+
+  // Mostrar la jugada "correcta" (de libro) haciendo el movimiento y deshaciéndolo
+  const peekCorrectMove = () => {
+    if (!started) return;
+    if (!isUsersTurnNow()) {
+      setStatus('Ayuda: espera tu turno.');
+      return;
+    }
+    if (massMode) {
+      setStatus('Ayuda no disponible en modo masa.');
+      return;
+    }
+    const fen = chessRef.current.fen();
+    const opts = inBookOptions(fen);
+    if (!opts || opts.length === 0) {
+      setStatus('Ayuda no disponible: fuera de libro.');
+      return;
+    }
+    // Elegir la más probable por distribución de Masa si está disponible; si no, por peso
+    let best = opts[0];
+    const fenKey = fenKeyFromFull(fen);
+    const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
+    if (massOk) {
+      const massMap: Record<string, number> = {};
+      for (const it of (trainerMassRef!.items || [])) massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
+      best = opts.slice().sort((a, b) => (massMap[b.uci] || 0) - (massMap[a.uci] || 0))[0];
+    } else {
+      best = opts.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0))[0];
+    }
+    setIsUndoing(true);
+    const mv = applyMoveUci(best.uci);
+    if (!mv) { setIsUndoing(false); setStatus('No se pudo mostrar la jugada.'); return; }
+    force(x => x + 1);
+    // Deshacer tras un breve retardo para que se vea el movimiento
+    window.setTimeout(() => {
+      try { chessRef.current.undo(); } catch {}
+      setIsUndoing(false);
+      setStatus(`Jugada correcta: ${toSpanishSAN(mv.san)}`);
+      force(x => x + 1);
+    }, 600);
   };
 
   const onPieceDrop = (sourceSquare: string, targetSquare: string, _piece: string) => {
@@ -959,11 +1101,28 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     if (!lastMoveMeta) return null as null | { fenKey: string; items: { san: string; uci: string; pct: number }[]; othersPct: number };
     const fenKey = lastMoveMeta.fenKey;
     const opts = (positions[fenKey] || []) as MoveOption[];
-    const items = opts.map(o => ({ san: toSpanishSAN(o.san), uci: o.uci, pct: o.weight * 100 }));
-    const sum = opts.reduce((s, o) => s + o.weight, 0);
-    const othersPct = Math.max(0, 100 - Math.round(sum * 100));
+    // Intentar ponderar por distribución de Masa restringida a opciones del PGN
+    let items: { san: string; uci: string; pct: number }[];
+    const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
+    if (massOk) {
+      const massMap: Record<string, number> = {};
+      for (const it of (trainerMassRef!.items || [])) {
+        massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
+      }
+      const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
+      if (sumMass > 0) {
+        items = opts.map(o => ({ san: toSpanishSAN(o.san), uci: o.uci, pct: (100 * (massMap[o.uci] || 0)) / sumMass }));
+      } else {
+        const sum = opts.reduce((s, o) => s + o.weight, 0);
+        items = opts.map(o => ({ san: toSpanishSAN(o.san), uci: o.uci, pct: sum > 0 ? (o.weight / sum) * 100 : (100 / Math.max(1, opts.length)) }));
+      }
+    } else {
+      const sum = opts.reduce((s, o) => s + o.weight, 0);
+      items = opts.map(o => ({ san: toSpanishSAN(o.san), uci: o.uci, pct: sum > 0 ? (o.weight / sum) * 100 : (100 / Math.max(1, opts.length)) }));
+    }
+    const othersPct = 0; // Entrenador: sólo mostramos las del PGN
     return { fenKey, items, othersPct };
-  }, [lastMoveMeta, book.positions]);
+  }, [lastMoveMeta, book.positions, trainerMassRef]);
 
   // Datos nativos para react-chessboard: flechas y estilos de casillas desde comentarios
   const { commentArrows, overlaySquareStyles } = useMemo(() => {
@@ -1148,6 +1307,22 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [started, isUndoing, canForceNow]);
 
+  // Atajo de teclado: H => "Mostrar jugada correcta" (peek + undo)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.key || '').toLowerCase() !== 'h') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return; // no interceptar cuando se escribe en campos
+      }
+      if (!started || isUndoing || !isUsersTurnNow() || massMode) return;
+      e.preventDefault();
+      peekCorrectMove();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [started, isUndoing, massMode]);
+
   return (
     <div className="trainer">
       <div className="left-col">
@@ -1204,6 +1379,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
             <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
             <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
             <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
+            <button className="icon-button" title="Mostrar jugada correcta (mover y deshacer)" onClick={peekCorrectMove} disabled={!started || isUndoing || !isUsersTurnNow() || massMode}>✓</button>
             <button className={`icon-button ${massMode ? 'active' : ''}`} title="Jugar contra la masa (Explorer)" onClick={() => setMassMode(m => !m)}>👥</button>
             <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
             <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
@@ -1439,23 +1615,54 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
               )
             ) : (
               variantsPanel && variantsPanel.items.length > 0 ? (
-                <ul>
-                  {variantsPanel.items.map(v => (
-                    <li key={v.uci}>
-                      <div className="variant-info">
-                        <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
-                        <span>{v.san}</span>
-                      </div>
-                      <div className="variant-pct">
-                        <strong onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)} title="Editar porcentaje">{Math.round(v.pct)}%</strong>
-                      </div>
-                    </li>
-                  ))}
-                  <li className="variant-others">
-                    <span>Otras</span>
-                    <strong>{variantsPanel.othersPct}%</strong>
-                  </li>
-                </ul>
+                <>
+                  {trainerRollInfo && (
+                    <div className="variants-meta" style={{ marginBottom: 6, color: '#666', fontSize: 12 }}>
+                      {trainerRollInfo}
+                    </div>
+                  )}
+                  <ul>
+                    {variantsPanel.items.map(v => (
+                      <li key={v.uci}>
+                        <div className="variant-info">
+                          <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
+                          <span>{v.san}</span>
+                        </div>
+                        <div className="variant-pct">
+                          <strong onClick={() => editVariantPct(variantsPanel.fenKey, v.uci)} title="Editar porcentaje">{Math.round(v.pct)}%</strong>
+                        </div>
+                      </li>
+                    ))}
+                    {variantsPanel.othersPct > 0 && (
+                      <li className="variant-others">
+                        <span>Otras</span>
+                        <strong>{variantsPanel.othersPct}%</strong>
+                      </li>
+                    )}
+                  </ul>
+
+                  {trainerMassRef && trainerMassRef.items.length > 0 && (
+                    <div className="trainer-mass-ref" style={{ marginTop: 12 }}>
+                      {(trainerMassRef.sourceInfo) && (
+                        <div className="variants-meta" style={{ marginBottom: 6, color: '#666', fontSize: 12 }}>
+                          {trainerMassRef.sourceInfo}
+                        </div>
+                      )}
+                      <ul>
+                        {trainerMassRef.items.map(v => (
+                          <li key={`ref-${v.uci}`}>
+                            <div className="variant-info">
+                              <span>{v.san}</span>
+                            </div>
+                            <div className="variant-pct">
+                              <strong>{Math.round(v.pct)}%</strong>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
               ) : <span className="placeholder">—</span>
             )}
           </div>
