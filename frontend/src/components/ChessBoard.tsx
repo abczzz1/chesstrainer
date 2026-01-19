@@ -194,7 +194,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       }, 500);
       return;
     }
-    setTimeout(() => {
+    setTimeout(async () => {
       const fenNow = chessRef.current.fen();
       const optsRaw = inBookOptions(fenNow) || [];
       // Excluir todas las que ya han sido desechadas en esta posición
@@ -205,11 +205,12 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       } else if (opts.length === 1) {
         choice = opts[0];
       } else {
-        // Preferir distribución de Masa restringida a PGN si está disponible
-        const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
-        if (massOk) {
+        // Preferir distribución de Masa restringida a PGN (consulta directa)
+        try {
+          const distRes = await getMassDistribution(fenNow);
+          const moves = (!distRes.error && distRes.moves) ? distRes.moves : [];
           const massMap: Record<string, number> = {};
-          for (const it of (trainerMassRef!.items || [])) massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
+          for (const it of moves) massMap[it.uci] = (typeof it.p === 'number') ? it.p : 0;
           const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
           if (sumMass > 0) {
             const norm = Math.random();
@@ -222,14 +223,8 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
           } else {
             choice = pickWeightedBySum(opts);
           }
-        } else {
-          const sum = opts.reduce((s, o) => s + o.weight, 0);
-          const norm = Math.random();
-          const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
-          setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
-          const r = norm * (sum || 1);
-          let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
-          if (!choice) choice = opts[opts.length - 1];
+        } catch {
+          choice = pickWeightedBySum(opts);
         }
       }
       if (!choice) {
@@ -626,7 +621,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return (t === 'w' && orientation === 'white') || (t === 'b' && orientation === 'black');
   };
 
-  const computerMove = () => {
+  const computerMove = async () => {
     const fenBefore = chessRef.current.fen();
     const opts = inBookOptions(fenBefore);
     if (!opts || opts.length === 0) {
@@ -634,31 +629,36 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       return;
     }
     const fenKey = fenKeyFromFull(fenBefore);
-    // Preferir distribución de Masa restringida a las opciones del PGN si existe
+    // Intentar usar distribución del Explorer (Lichess) restringida a las jugadas del estudio
     let choice: MoveOption | undefined;
-    const massOk = trainerMassRef && trainerMassRef.fenKey === fenKey && (trainerMassRef.items || []).length > 0;
-    if (massOk) {
-      const massMap: Record<string, number> = {};
-      for (const it of (trainerMassRef!.items || [])) massMap[it.uci] = (typeof it.p === 'number') ? it.p! : ((it.pct || 0) / 100);
-      const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
-      if (sumMass > 0) {
-        const norm = Math.random();
-        const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
-        setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
-        const r = norm * sumMass;
-        let acc = 0;
-        for (const o of opts) { acc += (massMap[o.uci] || 0); if (r <= acc) { choice = o; break; } }
-        if (!choice) choice = opts[opts.length - 1];
-      } else {
-        const sum = opts.reduce((s, o) => s + o.weight, 0);
-        const norm = Math.random();
-        const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
-        setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
-        const r = norm * (sum || 1);
-        let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
-        if (!choice) choice = opts[opts.length - 1];
+    let usedMass = false;
+    try {
+      const distRes = await getMassDistribution(fenBefore);
+      if (distRes && !distRes.error && distRes.moves && distRes.moves.length > 0) {
+        const massMap: Record<string, number> = {};
+        for (const it of distRes.moves) massMap[it.uci] = (typeof it.p === 'number') ? it.p : 0;
+        const sumMass = opts.reduce((s, o) => s + (massMap[o.uci] || 0), 0);
+        if (sumMass > 0) {
+          const norm = Math.random();
+          const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
+          setTrainerRollInfo(`Tirada Entrenador: ${roll100}/100`);
+          const r = norm * sumMass;
+          let acc = 0;
+          for (const o of opts) { acc += (massMap[o.uci] || 0); if (r <= acc) { choice = o; break; } }
+          if (!choice) choice = opts[opts.length - 1];
+          usedMass = true;
+          // Actualizar referencia visual para esta posición
+          const items = distRes.moves.map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, p: m.p, pct: (m.p || 0) * 100 }));
+          const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
+          const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
+          const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
+          const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
+          setTrainerMassRef({ fenKey, items, sourceInfo });
+        }
       }
-    } else {
+    } catch {}
+    if (!usedMass) {
+      // Fallback: usar pesos del libro
       const sum = opts.reduce((s, o) => s + o.weight, 0);
       const norm = Math.random();
       const roll100 = Math.max(1, Math.min(100, Math.round(norm * 100)));
@@ -667,15 +667,15 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       let acc = 0; for (const o of opts) { acc += o.weight; if (r <= acc) { choice = o; break; } }
       if (!choice) choice = opts[opts.length - 1];
     }
-    const mv = applyMoveUci(choice.uci);
+    const mv = applyMoveUci(choice!.uci);
     if (!mv) {
       setStatus('Error aplicando jugada de libro.');
       return;
     }
-    setStatus(`Jugada del libro: ${toSpanishSAN(choice.san)}`);
+    setStatus(`Jugada del libro: ${toSpanishSAN(choice!.san)}`);
     const moveNum = fullmoveFromFen(fenBefore);
-    const pct = (opts.length > 1) ? choice.weight * 100 : undefined;
-    updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, pct, choice.comment, { fenKey: fenKeyFromFull(fenBefore), uci: choice.uci });
+    const pct = (opts.length > 1) ? choice!.weight * 100 : undefined;
+    updateLog(mv.color as 'w' | 'b', toSpanishSAN(mv.san), moveNum, pct, choice!.comment, { fenKey: fenKeyFromFull(fenBefore), uci: choice!.uci });
     force(x => x + 1);
   };
 
