@@ -1,61 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { listBooks, getBook, BookRow } from '../lib/db';
 import { BookSelector } from '../components/BookSelector';
 import { ChessTrainerBoard } from '../components/ChessBoard';
+import { useBooks } from '../hooks/useBooks';
+import { useSelectedBook } from '../hooks/useSelectedBook';
 
 export function TrainerPage() {
-  const [books, setBooks] = useState<BookRow[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [selected, setSelected] = useState<BookRow | null>(null);
-
-  const refresh = async () => {
-    const list = await listBooks();
-    setBooks(list);
-  };
-
-  // Restaurar selección persistida al montar
-  useEffect(() => {
-    const saved = localStorage.getItem('selectedBookId');
-    if (saved != null && saved !== '' && !Number.isNaN(Number(saved))) {
-      setSelectedId(Number(saved));
-    }
-  }, []);
-
-  // Sincronizar selectedId en localStorage
-  useEffect(() => {
-    if (selectedId != null) localStorage.setItem('selectedBookId', String(selectedId));
-    else localStorage.removeItem('selectedBookId');
-  }, [selectedId]);
-
-  useEffect(() => { refresh(); }, []);
-
-  // Mantener selectedId apuntando a un libro válido
-  useEffect(() => {
-    if (!books.length) {
-      if (selectedId != null) setSelectedId(null);
-      return;
-    }
-    if (selectedId == null) {
-      setSelectedId(books[0].id!);
-      return;
-    }
-    if (!books.some(b => b.id === selectedId)) {
-      setSelectedId(books[0].id!);
-    }
-  }, [books, selectedId]);
-
-  // Cargar el libro seleccionado
-  useEffect(() => {
-    (async () => {
-      if (selectedId != null) {
-        const b = await getBook(selectedId);
-        setSelected(b ?? null);
-      } else {
-        setSelected(null);
-      }
-    })();
-  }, [selectedId]);
+  const { books } = useBooks();
+  const { selectedId, setSelectedId, selected } = useSelectedBook(books);
 
   const bookNames = useMemo(() => books.map(b => ({ id: b.id!, name: b.name })), [books]);
 

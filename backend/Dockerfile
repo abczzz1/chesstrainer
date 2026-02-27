@@ -1,28 +1,12 @@
-# Build a small Node + Stockfish HTTP server
-FROM node:20-bookworm-slim
+# Deprecated on purpose.
+#
+# This repository no longer ships a Node backend for Stockfish.
+# Active architecture is wrapper-only:
+#   frontend -> Stockfish HTTP wrapper (http://localhost:9000)
+#
+# Legacy implementation is archived under:
+#   backend/legacy/
 
-# Install Stockfish engine
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends stockfish ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-# Ensure stockfish is in PATH for the Node server (Debian installs it in /usr/games)
-ENV PATH="/usr/games:${PATH}"
+FROM alpine:3.20
 
-WORKDIR /app
-
-# Copy only package manifest first, then install deps
-COPY package.json ./
-RUN npm install --only=production
-
-# Copy server code
-COPY server.js ./
-
-ENV NODE_ENV=production \
-    PORT=9000 \
-    DEFAULT_DEPTH=14 \
-    THREADS=2 \
-    ENGINE_CMD=stockfish
-
-EXPOSE 9000
-
-CMD ["node", "server.js"]
+CMD ["sh", "-lc", "echo 'Deprecated backend Dockerfile. Use wrapper-only flow (see backend/InstruccionesDocker.md).' && exit 1"]

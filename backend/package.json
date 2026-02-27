@@ -1,13 +1,11 @@
 {
-  "name": "chess-stockfish-http",
+  "name": "chess-stockfish-backend-deprecated",
   "version": "0.1.0",
   "private": true,
+  "description": "Deprecated marker. Active architecture is wrapper-only (frontend -> Stockfish HTTP wrapper).",
   "main": "server.js",
   "license": "MIT",
   "scripts": {
     "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.19.2"
   }
 }

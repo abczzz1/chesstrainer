@@ -74,9 +74,11 @@ function renormalize(arr: MoveOption[]): MoveOption[] {
 }
 
 // Mezcla con porcentajes REALES sobre el total de jugadas devueltas por la API.
-// Sólo se asigna peso a jugadas definidas en el libro (match por UCI).
-// Jugadas no coincidentes => weight 0. No se renormaliza.
-function mergeWeightsFromApi(current: MoveOption[], api: ExplorerMove[], _preserveUnknown: boolean): MoveOption[] {
+// Sólo se asigna peso API a jugadas definidas en el libro (match por UCI).
+// Si preserveUnknown=true, jugadas del libro sin match conservan su peso original.
+// Si preserveUnknown=false, jugadas sin match pasan a weight 0.
+// No se renormaliza para conservar escala real respecto al total de API.
+export function mergeWeightsFromApi(current: MoveOption[], api: ExplorerMove[], preserveUnknown: boolean): MoveOption[] {
   const countsByUci = new Map<string, number>();
   let totalAll = 0;
   for (const m of api) {
@@ -90,7 +92,7 @@ function mergeWeightsFromApi(current: MoveOption[], api: ExplorerMove[], _preser
 
   const out: MoveOption[] = current.map(m => {
     const c = countsByUci.get(m.uci) || 0;
-    const w = c > 0 ? c / totalAll : 0;
+    const w = c > 0 ? c / totalAll : (preserveUnknown ? (m.weight || 0) : 0);
     return { ...m, weight: w };
   });
   out.sort((a, b) => b.weight - a.weight);

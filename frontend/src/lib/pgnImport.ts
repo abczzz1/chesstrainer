@@ -61,18 +61,33 @@ function parseProb(text?: string): number | undefined {
 
 interface RawMoveOption extends Omit<MoveOption, 'weight'> { rawWeight?: number }
 
+type ChessWithSloppyMove = Chess & {
+  move(move: string, options: { sloppy: true }): Move | null;
+};
+
+function chessMoveWithSloppy() {
+  return (chess: Chess, san: string): Move | null => {
+    try {
+      const parser = chess as unknown as ChessWithSloppyMove;
+      return parser.move(san, { sloppy: true });
+    } catch {
+      return null;
+    }
+  };
+}
+
 function addOption(
-  positions: BookPositions & Record<string, RawMoveOption[]>,
+  positions: Record<string, RawMoveOption[]>,
   fenKey: string,
   mv: Move,
   comment?: string,
   nags?: number[],
 ) {
-  const uci = `${mv.from}${mv.to}${(mv as any).promotion ?? ''}`;
+  const uci = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
   const san = mv.san;
   const w = parseProb(comment);
-  if (!positions[fenKey]) positions[fenKey] = [] as any;
-  const arr = positions[fenKey] as RawMoveOption[];
+  if (!positions[fenKey]) positions[fenKey] = [];
+  const arr = positions[fenKey];
   const existing = arr.find(o => o.uci === uci);
   if (existing) {
     // merge weight if provided
@@ -85,7 +100,7 @@ function addOption(
     }
     return;
   }
-  arr.push({ uci, san, rawWeight: w, comment, nags } as any);
+  arr.push({ uci, san, rawWeight: w, comment, nags });
 }
 
 function normalize(positions: Record<string, RawMoveOption[]>): BookPositions {
@@ -123,6 +138,7 @@ function normalize(positions: Record<string, RawMoveOption[]>): BookPositions {
 export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
   const tokens = tokenize(pgn);
   const positions: Record<string, RawMoveOption[]> = {};
+  const sloppyMove = chessMoveWithSloppy();
 
   const idx = { i: 0 };
 
@@ -164,7 +180,7 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
           sanToPlay = rawSan.slice(0, rawSan.length - m[1].length);
         }
         // Apply SAN (allow sloppy to accept LAN like e2e4)
-        const mv = (chess as any).move(sanToPlay, { sloppy: true }) as Move | null;
+        const mv = sloppyMove(chess, sanToPlay);
         idx.i++;
         if (!mv) { continue; }
         // Attach comments directly after move and collect trailing NAGs
@@ -179,7 +195,7 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
         while (idx.i < tokens.length) {
           const nt = tokens[idx.i] as Tok;
           if (nt.t === 'COMMENT') {
-            moveComment = (moveComment ? moveComment + ' ' : '') + (nt as any).x;
+            moveComment = (moveComment ? moveComment + ' ' : '') + nt.x;
             idx.i++;
             continue;
           }
@@ -191,8 +207,8 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
             continue;
           }
           // Some PGNs write NAG punctuation as standalone tokens (e.g., `!`, `?!`)
-          if ((nt as any).t === 'SAN') {
-            const cand = (nt as any).x as string;
+          if (nt.t === 'SAN') {
+            const cand = nt.x;
             const mapped = tryMapPuncToken(cand);
             if (mapped !== undefined) {
               pushNag(mapped);
@@ -202,7 +218,7 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
           }
           break; // stop collecting
         }
-        addOption(positions as any, fenKey, mv, moveComment, moveNags);
+        addOption(positions, fenKey, mv, moveComment, moveNags);
         // Variations immediately after this move are alternatives to the SAME previous position
         while (idx.i < tokens.length && tokens[idx.i].t === 'LPAREN') {
           idx.i++; // consume '('

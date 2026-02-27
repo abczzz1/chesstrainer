@@ -11,7 +11,8 @@
   --text-secondary: #d1d5db; /* Slate 300 */
   --accent-color: #3b82f6;   /* Blue 500 */
   --accent-hover: #60a5fa;   /* Blue 400 */
-  --danger-color: #ef4444;   /* Red 500 */
+  --danger-color: #fca5a5;   /* Red 300 (better contrast on dark surfaces) */
+  --focus-ring-color: #bfdbfe; /* Blue 200 */
 
   /* Themed scrollbar */
   --scrollbar-size: 5px;
@@ -139,7 +140,7 @@ html, body, #root {
 /* --- Buttons & Inputs --- */
 .button-primary {
   background-color: var(--accent-color);
-  color: white;
+  color: #0f172a;
   border: none;
   padding: 10px 20px;
   border-radius: 6px;
@@ -223,6 +224,122 @@ html, body, #root {
 
 .button-danger:hover:not(:disabled) {
   background-color: rgba(239, 68, 68, 0.15);
+}
+
+.button-primary:focus-visible,
+.button-secondary:focus-visible,
+.button-danger:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.app-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(3, 7, 18, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.app-modal {
+  width: min(520px, 96vw);
+  max-height: min(86vh, 760px);
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+}
+
+.app-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.app-modal-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.app-modal-close {
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel-light);
+  color: var(--text-primary);
+  border-radius: 6px;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+}
+
+.app-modal-close:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.app-modal-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.app-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.app-modal-actions .button-primary,
+.app-modal-actions .button-secondary,
+.app-modal-actions .button-danger {
+  width: auto;
+  min-width: 92px;
+}
+
+.app-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.app-modal-input,
+.app-modal-textarea {
+  width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: #111827;
+  color: var(--text-primary);
+  padding: 10px;
+  font: inherit;
+}
+
+.app-modal-input:focus-visible,
+.app-modal-textarea:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.app-modal-textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+
+.app-modal-error {
+  margin: 0;
+  color: #fecaca;
 }
 
 button:disabled, .import-options.disabled {
@@ -648,6 +765,11 @@ button:disabled, .import-options.disabled {
   border-color: var(--accent-color);
 }
 
+.icon-button:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
 /* Loading spinner and error-box button adjustments */
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -713,6 +835,11 @@ button:disabled, .import-options.disabled {
   background-color: var(--bg-panel-light);
   color: var(--text-primary);
   border-color: var(--border-color);
+}
+
+.small-icon-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 
 /* --- Panels Area --- */
@@ -948,6 +1075,21 @@ button:disabled, .import-options.disabled {
   user-select: none;
 }
 
+.current-study-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.current-study-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
 .round-icon-button {
   width: 28px;
   height: 28px;
@@ -969,9 +1111,9 @@ button:disabled, .import-options.disabled {
   border-color: #9ca3af; /* Slate 400 */
 }
 
-.round-icon-button:focus {
+.round-icon-button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 
 /* --- Dropdown Menu --- */
@@ -1002,6 +1144,13 @@ button:disabled, .import-options.disabled {
 
 .dropdown-item:hover {
   background-color: var(--bg-panel-light);
+}
+
+.dropdown-item.active,
+.dropdown-item:focus-visible {
+  outline: none;
+  background-color: rgba(59, 130, 246, 0.2);
+  box-shadow: inset 2px 0 0 0 var(--accent-color);
 }
 
 .dropdown-item.selected {
@@ -1088,9 +1237,9 @@ button:disabled, .import-options.disabled {
 }
 
 .small-icon-button[data-tooltip]:hover::after,
-.small-icon-button[data-tooltip]:focus::after,
+.small-icon-button[data-tooltip]:focus-visible::after,
 .round-icon-button[data-tooltip]:hover::after,
-.round-icon-button[data-tooltip]:focus::after {
+.round-icon-button[data-tooltip]:focus-visible::after {
   content: attr(data-tooltip);
   position: absolute;
   top: -36px;
@@ -1108,9 +1257,9 @@ button:disabled, .import-options.disabled {
 }
 
 .small-icon-button[data-tooltip]:hover::before,
-.small-icon-button[data-tooltip]:focus::before,
+.small-icon-button[data-tooltip]:focus-visible::before,
 .round-icon-button[data-tooltip]:hover::before,
-.round-icon-button[data-tooltip]:focus::before {
+.round-icon-button[data-tooltip]:focus-visible::before {
   content: '';
   position: absolute;
   top: -8px;
@@ -1119,10 +1268,5 @@ button:disabled, .import-options.disabled {
   border: 6px solid transparent;
   border-top-color: var(--bg-main);
   z-index: 30;
-}
-
-.small-icon-button:focus {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
 }
 

@@ -1,15 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { BookSelector } from '../components/BookSelector';
 import { ImportDebug } from '../components/ImportDebug';
-import { listBooks, getBook, deleteBook, addBook, BookRow } from '../lib/db';
+import { deleteBook, addBook } from '../lib/db';
 import { parsePgnToBook } from '../lib/pgnImport';
 import { exportBookToPgn } from '../lib/pgnExport';
 import { parsePgnToBookWithLichess, ImportProgressEvent } from '../lib/lichessExplorer';
+import { Modal } from '../components/Modal';
+import { useBooks } from '../hooks/useBooks';
+import { useSelectedBook } from '../hooks/useSelectedBook';
+
+type PendingImport = {
+  text: string;
+  suggestedName: string;
+};
 
 export function StudiesPage() {
-  const [books, setBooks] = useState<BookRow[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [selected, setSelected] = useState<BookRow | null>(null);
+  const { books, refresh } = useBooks();
+  const { selectedId, setSelectedId, selected } = useSelectedBook(books);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Opciones de importación (Explorer)
@@ -20,69 +27,66 @@ export function StudiesPage() {
   const [dataset, setDataset] = useState<'lichess' | 'master'>('lichess');
   const [speeds, setSpeeds] = useState<Array<'bullet' | 'blitz' | 'rapid' | 'classical'>>(['rapid', 'classical']);
   const [ratingsSel, setRatingsSel] = useState<number[]>([1800, 2000, 2200]);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createNameInput, setCreateNameInput] = useState('Nuevo Estudio');
+  const [createNameError, setCreateNameError] = useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importNameInput, setImportNameInput] = useState('');
+  const [importNameError, setImportNameError] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
+  const [errorModalMessage, setErrorModalMessage] = useState<string | null>(null);
   const toggleSpeed = (s: 'bullet' | 'blitz' | 'rapid' | 'classical') =>
     setSpeeds(prev => (prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]));
   const toggleRating = (r: number) =>
     setRatingsSel(prev => (prev.includes(r) ? prev.filter(x => x !== r) : [...prev, r]));
 
-  const refresh = async () => {
-    const list = await listBooks();
-    setBooks(list);
-    if (list.length && selectedId == null) {
-      setSelectedId(list[0].id!);
-    }
-  };
-
-  // Restaurar selección persistida al montar
-  useEffect(() => {
-    const saved = localStorage.getItem('selectedBookId');
-    if (saved != null && saved !== '' && !Number.isNaN(Number(saved))) {
-      setSelectedId(Number(saved));
-    }
-  }, []);
-
-  // Sincronizar selectedId en localStorage
-  useEffect(() => {
-    if (selectedId != null) localStorage.setItem('selectedBookId', String(selectedId));
-    else localStorage.removeItem('selectedBookId');
-  }, [selectedId]);
-
-  useEffect(() => { refresh(); }, []);
-
-  useEffect(() => {
-    (async () => {
-      if (selectedId != null) {
-        const b = await getBook(selectedId);
-        setSelected(b ?? null);
-      } else {
-        setSelected(null);
-      }
-    })();
-  }, [selectedId]);
-
   const bookNames = useMemo(() => books.map(b => ({ id: b.id!, name: b.name })), [books]);
 
-  const handleDelete = async () => {
+  const requestDelete = () => {
     if (selectedId == null) return;
-    const current = books.find(b => b.id === selectedId);
-    const name = current?.name || 'este libro';
-    const ok = window.confirm(`¿Seguro que quieres borrar "${name}"? Esta acción no se puede deshacer.`);
-    if (!ok) return;
-    await deleteBook(selectedId);
-    const list = await listBooks();
-    setBooks(list);
-    setSelectedId(list.length ? list[0].id! : null);
+    setDeleteModalOpen(true);
   };
 
-  const handleCreate = async () => {
-    const name = window.prompt('Nombre del estudio', 'Nuevo Estudio')?.trim();
-    if (!name) return;
+  const confirmDelete = async () => {
+    if (selectedId == null) return;
     try {
+      setDeleteBusy(true);
+      await deleteBook(selectedId);
+      await refresh();
+      setDeleteModalOpen(false);
+    } catch (e: any) {
+      setErrorModalMessage('Error al borrar estudio: ' + (e?.message ?? String(e)));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const openCreateModal = () => {
+    setCreateNameInput('Nuevo Estudio');
+    setCreateNameError(null);
+    setCreateModalOpen(true);
+  };
+
+  const confirmCreate = async () => {
+    const name = createNameInput.trim();
+    if (!name) {
+      setCreateNameError('El nombre no puede estar vacío.');
+      return;
+    }
+    try {
+      setCreateBusy(true);
       const id = await addBook({ name, positions: {}, createdAt: Date.now() });
       await refresh();
       setSelectedId(id);
+      setCreateModalOpen(false);
     } catch (e: any) {
-      alert('Error al crear estudio: ' + (e?.message ?? String(e)));
+      setErrorModalMessage('Error al crear estudio: ' + (e?.message ?? String(e)));
+    } finally {
+      setCreateBusy(false);
     }
   };
 
@@ -100,7 +104,28 @@ export function StudiesPage() {
         const nm = f.name.replace(/\.[^.]+$/, '');
         inferred = nm;
       }
-      const name = window.prompt('Nombre del libro', inferred) || inferred || 'Libro importado';
+      const suggested = (inferred || 'Libro importado').trim();
+      setPendingImport({ text, suggestedName: suggested });
+      setImportNameInput(suggested);
+      setImportNameError(null);
+      setImportModalOpen(true);
+    } catch (err: any) {
+      setErrorModalMessage('Error al leer el archivo: ' + (err?.message ?? String(err)));
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!pendingImport) return;
+    const name = importNameInput.trim();
+    if (!name) {
+      setImportNameError('El nombre no puede estar vacío.');
+      return;
+    }
+
+    try {
+      setImportBusy(true);
       let bookData;
       if (importWithExplorer) {
         setDebugLogs([]);
@@ -121,7 +146,7 @@ export function StudiesPage() {
           else if (ev.type === 'merged') log(`[${ev.index + 1}/${ev.total}] Mezclado: ${ev.fenKey} (coinciden=${ev.matched}, desconocidos=${ev.unknown})`);
           else if (ev.type === 'summary') { log(`Resumen: total=${ev.total}, enriquecidos=${ev.enriched}, sin_cambios=${ev.unchanged}, errores=${ev.errors}`); setDebugSummary({ total: ev.total, enriched: ev.enriched, unchanged: ev.unchanged, errors: ev.errors }); }
         };
-        bookData = await parsePgnToBookWithLichess(text, name.trim(), {
+        bookData = await parsePgnToBookWithLichess(pendingImport.text, name, {
           dataset,
           speeds: dataset === 'lichess' && speeds.length ? speeds : undefined,
           ratings: dataset === 'lichess' && ratingsSel.length ? ratingsSel : undefined,
@@ -130,15 +155,17 @@ export function StudiesPage() {
           onProgress,
         });
       } else {
-        bookData = parsePgnToBook(text, name.trim());
+        bookData = parsePgnToBook(pendingImport.text, name);
       }
       const id = await addBook(bookData);
       await refresh();
       setSelectedId(id);
+      setImportModalOpen(false);
+      setPendingImport(null);
     } catch (err: any) {
-      alert('Error al importar: ' + (err?.message ?? String(err)));
+      setErrorModalMessage('Error al importar: ' + (err?.message ?? String(err)));
     } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setImportBusy(false);
     }
   };
 
@@ -155,9 +182,11 @@ export function StudiesPage() {
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
     } catch (e: any) {
-      alert('Error al exportar: ' + (e?.message ?? String(e)));
+      setErrorModalMessage('Error al exportar: ' + (e?.message ?? String(e)));
     }
   };
+
+  const selectedBookName = selected?.name || 'este libro';
 
   return (
     <div className="main-container">
@@ -221,7 +250,7 @@ export function StudiesPage() {
               <section className="card">
                 <div className="card-header"><h3>Crear estudio</h3></div>
                 <div className="card-body">
-                  <button onClick={handleCreate} className="button-secondary">Crear estudio</button>
+                  <button onClick={openCreateModal} className="button-secondary">Crear estudio</button>
                 </div>
               </section>
 
@@ -229,7 +258,7 @@ export function StudiesPage() {
                 <div className="card-header"><h3>Borrar estudio</h3></div>
                 <div className="card-body">
                   <p className="muted">Seleccionado: {selected ? selected.name : 'Ninguno'}</p>
-                  <button onClick={handleDelete} disabled={selectedId == null || books.length === 0} className="button-danger">Borrar seleccionado</button>
+                  <button onClick={requestDelete} disabled={selectedId == null || books.length === 0} className="button-danger">Borrar seleccionado</button>
                 </div>
               </section>
             </div>
@@ -240,6 +269,101 @@ export function StudiesPage() {
       {/* Inputs ocultos y modales */}
       <input ref={fileInputRef} type="file" accept=".pgn" style={{ display: 'none' }} onChange={onImportFile} />
       <ImportDebug visible={debugVisible} logs={debugLogs} summary={debugSummary} onClose={() => setDebugVisible(false)} />
+
+      <Modal
+        open={deleteModalOpen}
+        title="Confirmar borrado"
+        onClose={() => { if (!deleteBusy) setDeleteModalOpen(false); }}
+        actions={(
+          <>
+            <button className="button-secondary" onClick={() => setDeleteModalOpen(false)} disabled={deleteBusy}>Cancelar</button>
+            <button className="button-danger" onClick={() => { void confirmDelete(); }} disabled={deleteBusy}>Borrar</button>
+          </>
+        )}
+      >
+        <p>¿Seguro que quieres borrar "{selectedBookName}"? Esta acción no se puede deshacer.</p>
+      </Modal>
+
+      <Modal
+        open={createModalOpen}
+        title="Crear estudio"
+        onClose={() => { if (!createBusy) setCreateModalOpen(false); }}
+        actions={(
+          <>
+            <button className="button-secondary" onClick={() => setCreateModalOpen(false)} disabled={createBusy}>Cancelar</button>
+            <button className="button-primary" onClick={() => { void confirmCreate(); }} disabled={createBusy}>Crear</button>
+          </>
+        )}
+      >
+        <label className="app-modal-field">
+          <span>Nombre del estudio</span>
+          <input
+            className="app-modal-input"
+            type="text"
+            value={createNameInput}
+            onChange={(ev) => {
+              setCreateNameInput(ev.target.value);
+              if (createNameError) setCreateNameError(null);
+            }}
+            maxLength={80}
+            autoFocus
+          />
+        </label>
+        {createNameError && <p className="app-modal-error">{createNameError}</p>}
+      </Modal>
+
+      <Modal
+        open={importModalOpen}
+        title="Importar libro"
+        onClose={() => {
+          if (importBusy) return;
+          setImportModalOpen(false);
+          setPendingImport(null);
+          setImportNameError(null);
+        }}
+        actions={(
+          <>
+            <button
+              className="button-secondary"
+              onClick={() => {
+                setImportModalOpen(false);
+                setPendingImport(null);
+                setImportNameError(null);
+              }}
+              disabled={importBusy}
+            >
+              Cancelar
+            </button>
+            <button className="button-primary" onClick={() => { void confirmImport(); }} disabled={importBusy}>Importar</button>
+          </>
+        )}
+      >
+        <p className="muted">Sugerencia detectada: <strong>{pendingImport?.suggestedName || 'Libro importado'}</strong></p>
+        <label className="app-modal-field">
+          <span>Nombre del libro</span>
+          <input
+            className="app-modal-input"
+            type="text"
+            value={importNameInput}
+            onChange={(ev) => {
+              setImportNameInput(ev.target.value);
+              if (importNameError) setImportNameError(null);
+            }}
+            maxLength={120}
+            autoFocus
+          />
+        </label>
+        {importNameError && <p className="app-modal-error">{importNameError}</p>}
+      </Modal>
+
+      <Modal
+        open={!!errorModalMessage}
+        title="Error"
+        onClose={() => setErrorModalMessage(null)}
+        actions={<button className="button-primary" onClick={() => setErrorModalMessage(null)}>Cerrar</button>}
+      >
+        <p>{errorModalMessage}</p>
+      </Modal>
     </div>
   );
 }

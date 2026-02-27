@@ -1,57 +1,85 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chessboard } from 'react-chessboard';
 import type { Arrow, Square } from 'react-chessboard/dist/chessboard/types';
-import { Chess } from 'chess.js';
+import { Chess, Move } from 'chess.js';
 import { fenKeyFromFull, parseUci } from '../lib/chessUtils';
 import { BookRow, MoveOption, BookPositions } from '../lib/book';
 import { updateBook } from '../lib/db';
-import { getStockfishEval, EngineEval } from '../lib/stockfishClient';
-import { getExplorerMovesByFen } from '../lib/lichessExplorer';
-import type { LichessEnrichOptions } from '../lib/lichessExplorer';
-import { playMoveSound, playEndMassSound } from '../lib/sound';
+import { playEndMassSound } from '../lib/sound';
+import { Modal } from './Modal';
+import { useEngineEval } from '../hooks/useEngineEval';
+import { useMassMode } from '../hooks/useMassMode';
+import { useTrainerGame, type LogLine } from '../hooks/useTrainerGame';
 
 export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookSelector?: React.ReactNode }) {
-  const [orientation, setOrientation] = useState<'white' | 'black'>('white');
-  const [status, setStatus] = useState<string>('Elige color y empieza.');
-  const [started, setStarted] = useState<boolean>(false);
-  const chessRef = useRef(new Chess());
+  const {
+    chessRef,
+    orientation,
+    setOrientation,
+    status,
+    setStatus,
+    started,
+    setStarted,
+    invalidSquare,
+    setInvalidSquare,
+    logLines,
+    setLogLines,
+    failCount,
+    setFailCount,
+    isUndoing,
+    setIsUndoing,
+    fullmoveFromFen,
+    applyMoveUci,
+    isUsersTurnNow,
+    getHistoryVerbose,
+    undoLastMove,
+    updateLog,
+    removeLastFromLog,
+  } = useTrainerGame();
+
   const [, force] = useState(0);
-  const [invalidSquare, setInvalidSquare] = useState<string | null>(null);
-  type SideMove = { san: string; pct?: number; comment?: string; fenKey?: string; uci?: string };
-  type LogLine = { moveNumber: number; white?: SideMove; black?: SideMove };
   type BadgeRef = { fenKey: string; uci: string };
-  const [logLines, setLogLines] = useState<LogLine[]>([]);
-  const [failCount, setFailCount] = useState<number>(0);
-  const [isUndoing, setIsUndoing] = useState<boolean>(false);
+  type PctEditorState =
+    | { mode: 'variant'; fenKey: string; uci: string }
+    | { mode: 'line'; fenKey: string; uci: string; side: 'w' | 'b'; moveNumber: number };
+  type CommentEditorState = { fenKey: string; uci: string; text: string };
   const leftRef = useRef<HTMLDivElement | null>(null);
   const [boardWidth, setBoardWidth] = useState<number>(480);
   const [showArrows, setShowArrows] = useState<boolean>(false);
   const [helpArrows, setHelpArrows] = useState<Arrow[]>([]);
+  const [pctEditor, setPctEditor] = useState<PctEditorState | null>(null);
+  const [pctInput, setPctInput] = useState<string>('');
+  const [pctError, setPctError] = useState<string | null>(null);
+  const [pctBusy, setPctBusy] = useState<boolean>(false);
+  const [commentEditor, setCommentEditor] = useState<CommentEditorState | null>(null);
+  const [commentBusy, setCommentBusy] = useState<boolean>(false);
   // Selector de promoción (cuando hay varias opciones para el mismo from->to)
   const [promotionPrompt, setPromotionPrompt] = useState<null | { from: string; to: string; options: MoveOption[] }>(null);
   // Selector de promoción para modo MASA (basado en jugadas legales, no en libro)
   const [promotionPromptMass, setPromotionPromptMass] = useState<null | { from: string; to: string; promos: Array<'q'|'r'|'b'|'n'> }>(null);
   // Mapa de movimientos rechazados por FEN clave (posición antes de mover negras)
   const rejectedRef = useRef<Record<string, Set<string>>>({});
-  // Evaluación de Stockfish para el FEN actual
-  const [engineEval, setEngineEval] = useState<EngineEval | null>(null);
-  const [evalDisplay, setEvalDisplay] = useState<React.ReactNode>('N/R');
-  const [evalTooltip, setEvalTooltip] = useState<string>('No Response from Stockfish');
-
-  // Modo "Jugar contra la masa" (Explorer de Lichess)
-  const [massMode, setMassMode] = useState<boolean>(false);
-  const [massOpts, setMassOpts] = useState<LichessEnrichOptions>({ dataset: 'lichess', speeds: ['rapid', 'classical'] });
-  const massCacheRef = useRef<Record<string, { ts: number; moves: { uci: string; p: number; san: string }[] }>>({});
-  // Panel de variantes para MASA: distribución + info de r y fuente
-  const [massPanel, setMassPanel] = useState<null | { fenKey: string; items: { san: string; uci: string; pct: number }[]; rInfo?: string; sourceInfo?: string; fromSan?: string }>(null);
-  const [massEnded, setMassEnded] = useState<boolean>(false);
-  const [massError, setMassError] = useState<string | null>(null);
-  const [massRetrying, setMassRetrying] = useState<boolean>(false);
-  const massLoadStartRef = useRef<number | null>(null);
-  // Referencia de distribución de la Masa en modo Entrenador (solo visual)
-  const [trainerMassRef, setTrainerMassRef] = useState<null | { fenKey: string; items: { san: string; uci: string; p?: number; pct: number }[]; sourceInfo?: string }>(null);
-  // Última tirada usada por el Entrenador (0..100)
-  const [trainerRollInfo, setTrainerRollInfo] = useState<string | null>(null);
+  const {
+    massMode,
+    setMassMode,
+    massOpts,
+    setMassOpts,
+    massPanel,
+    setMassPanel,
+    massEnded,
+    setMassEnded,
+    massError,
+    setMassError,
+    massRetrying,
+    setMassRetrying,
+    massLoadStartRef,
+    trainerMassRef,
+    setTrainerMassRef,
+    trainerRollInfo,
+    setTrainerRollInfo,
+    getMassDistribution,
+    getMassSourceInfo,
+  } = useMassMode();
 
   const [stickyBadgeW, setStickyBadgeW] = useState<null | BadgeRef>(null);
   const [stickyBadgeB, setStickyBadgeB] = useState<null | BadgeRef>(null);
@@ -76,16 +104,6 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return out;
   };
 
-  // Limpiar caché cuando cambian los filtros de Explorer
-  useEffect(() => {
-    massCacheRef.current = {};
-    setMassError(null);
-  }, [massOpts.dataset, (massOpts.speeds || []).join(','), (massOpts.ratings || []).join(',')]);
-  // Salir de modo masa: limpiar panel y resetear fin de masa
-  useEffect(() => {
-    if (!massMode) { setMassPanel(null); setMassEnded(false); setMassError(null); }
-  }, [massMode]);
-
   // En modo Entrenador, obtener referencia de Explorer (Masa) para la POSICIÓN DEL PANEL (última mov)
   useEffect(() => {
     if (massMode) { setTrainerMassRef(null); return; }
@@ -102,14 +120,11 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       const distRes = await getMassDistribution(targetFenKey!);
       if (canceled) return;
       const items = (distRes.moves || []).map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, p: (m.p || 0), pct: (m.p || 0) * 100 }));
-      const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
-      const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
-      const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
-      const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
+      const sourceInfo = getMassSourceInfo();
       setTrainerMassRef({ fenKey: targetFenKey!, items, sourceInfo });
     })();
     return () => { canceled = true; };
-  }, [massMode, logLines.length, massOpts.dataset, (massOpts.speeds || []).join(','), (massOpts.ratings || []).join(',')]);
+  }, [massMode, logLines.length, getMassDistribution, getMassSourceInfo]);
 
   // Extrae flechas (cal) y casillas coloreadas (csl) de un comentario
   type ParsedArrow = { from: string; to: string; colorKey: 'G' | 'Y' | 'R' | 'B' };
@@ -154,15 +169,9 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return result;
   };
 
-  const fullmoveFromFen = (fen: string): number => {
-    const parts = fen.split(' ');
-    const n = parseInt(parts[5] || '1', 10);
-    return isNaN(n) ? 1 : n;
-  };
-
   const undoBlackReplayVariant = () => {
     if (!started || isUndoing) return;
-    const hist = chessRef.current.history({ verbose: true } as any) as any[];
+    const hist = getHistoryVerbose();
     if (!hist || hist.length === 0) {
       setStatus('No hay jugada del ordenador para deshacer.');
       return;
@@ -176,7 +185,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     setIsUndoing(true);
     // Si el modo Masa había finalizado, al deshacer reactivamos el flujo normal (quitar overlay)
     if (massMode && massEnded) setMassEnded(false);
-    const undone = chessRef.current.undo() as any;
+    const undone = undoLastMove();
     if (!undone) { setIsUndoing(false); return; }
     removeLastFromLog(engineColor);
     setStatus('Deshaciendo jugada del ordenador...');
@@ -254,13 +263,13 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
 
   const undoPair = () => {
     if (!started || isUndoing) return;
-    const histLen = (chessRef.current.history({ verbose: true } as any) || []).length;
+    const histLen = getHistoryVerbose().length;
     if (histLen === 0) return;
     setIsUndoing(true);
     // Al deshacer tras fin de Masa, quitar overlay y permitir continuar
     if (massMode && massEnded) setMassEnded(false);
     // Paso 1: deshacer última jugada (visible)
-    const m1 = chessRef.current.undo() as any;
+    const m1 = undoLastMove();
     if (m1) {
       removeLastFromLog(m1.color as 'w' | 'b');
       setStatus('Deshaciendo (1/2)...');
@@ -268,7 +277,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     }
     // Paso 2: deshacer la anterior tras 500ms
     setTimeout(() => {
-      const m2 = chessRef.current.undo() as any;
+      const m2 = undoLastMove();
       if (m2) {
         removeLastFromLog(m2.color as 'w' | 'b');
       }
@@ -288,47 +297,6 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     // Reemplazar pieza en promoción
     out = out.replace(/=([KQRBN])/, (_m, p1) => '=' + (map[p1] || p1));
     return out;
-  };
-
-  const updateLog = (color: 'w' | 'b', san: string, moveNumber: number, pct?: number, comment?: string, meta?: { fenKey?: string; uci?: string }) => {
-    setLogLines(prev => {
-      const next = [...prev];
-      const idx = next.findIndex(l => l.moveNumber === moveNumber);
-      if (idx === -1) {
-        const line: LogLine = { moveNumber };
-        if (color === 'w') line.white = { san, pct, comment, fenKey: meta?.fenKey, uci: meta?.uci };
-        else line.black = { san, pct, comment, fenKey: meta?.fenKey, uci: meta?.uci };
-        next.push(line);
-      } else {
-        const line = { ...next[idx] };
-        if (color === 'w') line.white = { san, pct, comment, fenKey: meta?.fenKey, uci: meta?.uci };
-        else line.black = { san, pct, comment, fenKey: meta?.fenKey, uci: meta?.uci };
-        next[idx] = line;
-      }
-      return next;
-    });
-  };
-
-  const removeLastFromLog = (color: 'w' | 'b') => {
-    setLogLines(prev => {
-      const next = [...prev];
-      for (let i = next.length - 1; i >= 0; i--) {
-        const line = { ...next[i] } as LogLine;
-        if (color === 'w' && line.white) {
-          delete line.white;
-          if (!line.black) next.splice(i, 1);
-          else next[i] = line;
-          break;
-        }
-        if (color === 'b' && line.black) {
-          delete line.black;
-          if (!line.white) next.splice(i, 1);
-          else next[i] = line;
-          break;
-        }
-      }
-      return next;
-    });
   };
 
   useEffect(() => {
@@ -388,93 +356,115 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     }
   };
 
-  const editComment = async (item: { fenKey?: string; uci?: string; text?: string }) => {
-    if (!item.fenKey || !item.uci) { setStatus('No se puede editar el comentario (falta referencia).'); return; }
-    const current = item.text ?? '';
-    const next = window.prompt('Editar comentario', current);
-    if (next == null) return; // cancelado
-    const opts = book.positions[item.fenKey] || [];
-    const newOpts: MoveOption[] = opts.map(o => o.uci === item.uci ? { ...o, comment: next } : o);
-    const newPos: BookPositions = { ...book.positions, [item.fenKey]: newOpts };
+  const editComment = (item: { fenKey?: string; uci?: string; text?: string }) => {
+    if (!item.fenKey || !item.uci) {
+      setStatus('No se puede editar el comentario (falta referencia).');
+      return;
+    }
+    setCommentEditor({ fenKey: item.fenKey, uci: item.uci, text: item.text ?? '' });
+  };
+
+  const confirmCommentEdit = async () => {
+    if (!commentEditor) return;
+    setCommentBusy(true);
+    const next = commentEditor.text;
+    const opts = book.positions[commentEditor.fenKey] || [];
+    const newOpts: MoveOption[] = opts.map(o => o.uci === commentEditor.uci ? { ...o, comment: next } : o);
+    const newPos: BookPositions = { ...book.positions, [commentEditor.fenKey]: newOpts };
     await persistPositions(newPos);
     // Actualiza comentarios en el log que apunten a la misma jugada
     setLogLines(prev => prev.map(line => {
       const out = { ...line } as LogLine;
       const w = out.white;
-      if (w && w.fenKey === item.fenKey && w.uci === item.uci) {
+      if (w && w.fenKey === commentEditor.fenKey && w.uci === commentEditor.uci) {
         out.white = { ...w, comment: next };
       }
       const b = out.black;
-      if (b && b.fenKey === item.fenKey && b.uci === item.uci) {
+      if (b && b.fenKey === commentEditor.fenKey && b.uci === commentEditor.uci) {
         out.black = { ...b, comment: next };
       }
       return out;
     }));
+    setCommentEditor(null);
+    setCommentBusy(false);
   };
 
   // Editar porcentaje de una variante desde el panel de Variantes
-  const editVariantPct = async (fenKey: string, uci: string) => {
+  const editVariantPct = (fenKey: string, uci: string) => {
     const opts = book.positions[fenKey] || [];
     const target = opts.find(o => o.uci === uci);
     const curr = target?.weight ?? 0;
-    const input = window.prompt('Nuevo porcentaje (0-100)', String(Math.round(curr * 100)));
-    if (input == null) return; // cancelado
-    let newPct = Number(input);
-    if (!isFinite(newPct)) { setStatus('Valor inválido.'); return; }
+    setPctEditor({ mode: 'variant', fenKey, uci });
+    setPctInput(String(Math.round(curr * 100)));
+    setPctError(null);
+  };
+
+  const editPct = (side: 'w' | 'b', line: LogLine) => {
+    const mv = side === 'w' ? line.white : line.black;
+    if (!mv?.fenKey || !mv.uci) {
+      setStatus('No se puede editar el porcentaje (falta referencia).');
+      return;
+    }
+    const opts = book.positions[mv.fenKey] || [];
+    const curr = opts.find(o => o.uci === mv.uci)?.weight ?? (mv.pct != null ? mv.pct / 100 : 0);
+    setPctEditor({ mode: 'line', fenKey: mv.fenKey, uci: mv.uci, side, moveNumber: line.moveNumber });
+    setPctInput(String(Math.round(curr * 100)));
+    setPctError(null);
+  };
+
+  const confirmPctEdit = async () => {
+    if (!pctEditor) return;
+
+    let newPct = Number(pctInput);
+    if (!isFinite(newPct)) {
+      setPctError('Valor inválido. Introduce un número entre 0 y 100.');
+      return;
+    }
+
     newPct = Math.max(0, Math.min(100, Math.round(newPct)));
+    const { fenKey, uci } = pctEditor;
+    const opts = book.positions[fenKey] || [];
     const newWeight = newPct / 100;
     const sumOthers = opts.reduce((s, o) => s + (o.uci === uci ? 0 : o.weight), 0);
     if (sumOthers + newWeight > 1 + 1e-9) {
-      setStatus('La suma de variantes no puede superar 100%.');
+      setPctError('La suma de variantes no puede superar 100%.');
       return;
     }
+
+    setPctBusy(true);
     const newOpts: MoveOption[] = opts.map(o => o.uci === uci ? { ...o, weight: newWeight } : o);
     const newPos: BookPositions = { ...book.positions, [fenKey]: newOpts };
     await persistPositions(newPos);
-    // Actualizar porcentajes en el log para cualquier línea que apunte a la misma jugada
-    setLogLines(prev => prev.map(line => {
-      const out = { ...line } as LogLine;
-      if (out.white && out.white.fenKey === fenKey && out.white.uci === uci) {
-        out.white = { ...out.white, pct: newPct };
-      }
-      if (out.black && out.black.fenKey === fenKey && out.black.uci === uci) {
-        out.black = { ...out.black, pct: newPct };
-      }
-      return out;
-    }));
-    setStatus('Porcentaje actualizado.');
-  };
 
-  const editPct = async (side: 'w' | 'b', line: LogLine) => {
-    const mv = side === 'w' ? line.white : line.black;
-    if (!mv?.fenKey || !mv.uci) { setStatus('No se puede editar el porcentaje (falta referencia).'); return; }
-    const opts = book.positions[mv.fenKey] || [];
-    const curr = opts.find(o => o.uci === mv.uci)?.weight ?? (mv.pct != null ? mv.pct / 100 : 0);
-    const input = window.prompt('Nuevo porcentaje (0-100)', String(Math.round(curr * 100)));
-    if (input == null) return; // cancelado
-    let newPct = Number(input);
-    if (!isFinite(newPct)) { setStatus('Valor inválido.'); return; }
-    newPct = Math.max(0, Math.min(100, Math.round(newPct)));
-    const newWeight = newPct / 100;
-    const sumOthers = opts.reduce((s, o) => s + (o.uci === mv.uci ? 0 : o.weight), 0);
-    if (sumOthers + newWeight > 1 + 1e-9) {
-      setStatus('La suma de variantes no puede superar 100%.');
-      return;
+    if (pctEditor.mode === 'variant') {
+      // Actualizar porcentajes en el log para cualquier línea que apunte a la misma jugada
+      setLogLines(prev => prev.map(line => {
+        const out = { ...line } as LogLine;
+        if (out.white && out.white.fenKey === fenKey && out.white.uci === uci) {
+          out.white = { ...out.white, pct: newPct };
+        }
+        if (out.black && out.black.fenKey === fenKey && out.black.uci === uci) {
+          out.black = { ...out.black, pct: newPct };
+        }
+        return out;
+      }));
+    } else {
+      // Actualizar el porcentaje mostrado en el log para esa línea y lado
+      setLogLines(prev => prev.map(l => {
+        if (l.moveNumber !== pctEditor.moveNumber) return l;
+        const out = { ...l } as LogLine;
+        if (pctEditor.side === 'w' && out.white) out.white = { ...out.white, pct: newPct };
+        if (pctEditor.side === 'b' && out.black) out.black = { ...out.black, pct: newPct };
+        return out;
+      }));
     }
-    const newOpts: MoveOption[] = opts.map(o => o.uci === mv.uci ? { ...o, weight: newWeight } : o);
-    const newPos: BookPositions = { ...book.positions, [mv.fenKey]: newOpts };
-    await persistPositions(newPos);
-    // Actualizar el porcentaje mostrado en el log para esa línea y lado
-    setLogLines(prev => prev.map(l => {
-      if (l.moveNumber !== line.moveNumber) return l;
-      const out = { ...l } as LogLine;
-      if (side === 'w' && out.white) out.white = { ...out.white, pct: newPct };
-      if (side === 'b' && out.black) out.black = { ...out.black, pct: newPct };
-      return out;
-    }));
+
+    setPctEditor(null);
+    setPctError(null);
+    setPctBusy(false);
+    setPctInput('');
     setStatus('Porcentaje actualizado.');
   };
-
   const reset = (color: 'white' | 'black') => {
     chessRef.current = new Chess();
     setOrientation(color);
@@ -547,52 +537,6 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return opts.filter(o => !set.has(o.uci));
   };
 
-  const applyMoveUci = (uci: string): any | null => {
-    const m = parseUci(uci);
-    if (!m) return null;
-    try {
-      const mv = chessRef.current.move(m);
-      if (mv) { try { playMoveSound(); } catch {} }
-      return mv;
-    } catch {
-      return null;
-    }
-  };
-
-  // Masa: distribución por FEN con caché simple
-  // Devuelve también si hubo error de API (timeout/red) y NO hay caché utilizable
-  const getMassDistribution = async (fenFull: string): Promise<{ moves: { uci: string; p: number; san: string }[]; error: boolean }> => {
-    const key = fenKeyFromFull(fenFull);
-    const cached = massCacheRef.current[key];
-    // TTL de caché: 5 minutos
-    const TTL_MS = 5 * 60 * 1000;
-    if (cached && cached.moves && cached.moves.length && (Date.now() - cached.ts) < TTL_MS) {
-      return { moves: cached.moves, error: false };
-    }
-    // Helper de timeout
-    const withTimeout = async <T,>(p: Promise<T>, ms: number): Promise<T | undefined> => {
-      return await new Promise<T | undefined>((resolve) => {
-        let done = false;
-        const t = setTimeout(() => { if (!done) resolve(undefined); }, ms);
-        p.then(v => { if (!done) { done = true; clearTimeout(t); resolve(v); } }).catch(() => { if (!done) { done = true; clearTimeout(t); resolve(undefined); } });
-      });
-    };
-    const res = await withTimeout(getExplorerMovesByFen(fenFull, massOpts), 6000);
-    const hasApiError = !res; // timeout/error
-    const moves = (res && (res as any).moves) ? (res as any).moves as Array<{ uci: string; p: number; san: string }> : [];
-    if ((!moves || moves.length === 0)) {
-      if (cached && cached.moves && cached.moves.length) {
-        // Fallback a caché caducada si la API no responde o no hay datos
-        return { moves: cached.moves, error: false };
-      }
-      if (hasApiError) return { moves: [], error: true };
-      return { moves: [], error: false };
-    }
-    const mapped = moves.map(m => ({ uci: m.uci, p: m.p, san: m.san }));
-    massCacheRef.current[key] = { ts: Date.now(), moves: mapped };
-    return { moves: mapped, error: false };
-  };
-
   const pickWeightedByP = (arr: { p: number }[]): number => {
     const sum = arr.reduce((s, a) => s + (a.p || 0), 0);
     if (sum <= 0) return Math.floor(Math.random() * arr.length);
@@ -607,18 +551,13 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
 
   const randomLegalMoveUci = (): string | null => {
     try {
-      const moves = chessRef.current.moves({ verbose: true } as any) as any[];
+      const moves = chessRef.current.moves({ verbose: true }) as Move[];
       if (!moves || moves.length === 0) return null;
       const m = moves[Math.floor(Math.random() * moves.length)];
       return `${m.from}${m.to}${m.promotion || ''}`;
     } catch {
       return null;
     }
-  };
-
-  const isUsersTurnNow = (): boolean => {
-    const t = chessRef.current.turn(); // 'w' | 'b'
-    return (t === 'w' && orientation === 'white') || (t === 'b' && orientation === 'black');
   };
 
   const computerMove = async () => {
@@ -649,10 +588,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
           usedMass = true;
           // Actualizar referencia visual para esta posición
           const items = distRes.moves.map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, p: m.p, pct: (m.p || 0) * 100 }));
-          const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
-          const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
-          const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
-          const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
+          const sourceInfo = getMassSourceInfo();
           setTrainerMassRef({ fenKey, items, sourceInfo });
         }
       }
@@ -700,12 +636,9 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       let choicePct: number | undefined = undefined;
       if (dist && dist.length > 0) {
         // Mostrar siempre la distribución completa en el panel
-        const dbLabel = massOpts.dataset === 'master' ? 'Masters' : 'Lichess';
-        const speedsLabel = (massOpts.dataset === 'lichess') ? ` | speeds: ${((massOpts.speeds && massOpts.speeds.length) ? massOpts.speeds.join(',') : 'todas')}` : '';
-        const ratingsLabel = (massOpts.dataset === 'lichess') ? ` | Elo: ${((massOpts.ratings && massOpts.ratings.length) ? massOpts.ratings.join(',') : 'todos')}` : '';
         const items = dist.map(m => ({ san: m.san ? toSpanishSAN(m.san) : m.uci, uci: m.uci, pct: (m.p || 0) * 100 }));
-        const sourceInfo = `Explorer ${dbLabel}${speedsLabel}${ratingsLabel}`;
-        const hist = chessRef.current.history({ verbose: true } as any) as any[];
+        const sourceInfo = getMassSourceInfo();
+        const hist = getHistoryVerbose();
         const fromSan = (hist && hist.length > 0) ? toSpanishSAN(hist[hist.length - 1].san) : undefined;
         // Filtrar candidatas según rechazadas
         const rej = rejectedRef.current[fenKey];
@@ -846,7 +779,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       }
       // Modo masa: permitir cualquier jugada legal (no restringido al libro)
       try {
-        const legal = chessRef.current.moves({ verbose: true } as any) as any[];
+        const legal = chessRef.current.moves({ verbose: true }) as Move[];
         const matching = legal.filter(m => m.from === sourceSquare && m.to === targetSquare);
         if (matching.length === 0) {
           setInvalidSquare(targetSquare);
@@ -870,7 +803,11 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
           return true;
         }
         // Varias opciones (promoción)
-        const promos = Array.from(new Set(matching.map(m => m.promotion).filter(Boolean)));
+        const promos = Array.from(new Set(
+          matching
+            .map(m => m.promotion)
+            .filter((p): p is 'q' | 'r' | 'b' | 'n' => p === 'q' || p === 'r' || p === 'b' || p === 'n')
+        ));
         setPromotionPromptMass({ from: sourceSquare, to: targetSquare, promos });
         setStatus('Elige pieza de promoción.');
         return false;
@@ -1195,8 +1132,19 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     return <>{nodes}</>;
   }, [stickyBadgeW, stickyBadgeB, positions, boardWidth, orientation]);
 
-  // Pedir evaluación a Stockfish cuando cambie el FEN
   const fenNow = chessRef.current.fen();
+  const { engineEval, evalTooltip } = useEngineEval(fenNow);
+  const evalDisplay = useMemo<React.ReactNode>(() => {
+    if (!engineEval) return 'N/R';
+    if (engineEval.type === 'cp') {
+      const formatted = (engineEval.value / 100).toFixed(2);
+      if (engineEval.value > 0) return <>+<strong>{formatted}</strong></>;
+      if (engineEval.value < 0) return <><strong>{formatted}</strong></>;
+      return <strong>0.00</strong>;
+    }
+    return <>M<strong>{Math.abs(engineEval.value)}</strong></>;
+  }, [engineEval]);
+
   // Limpiar flechas de ayuda cuando la posición cambie
   useEffect(() => { setHelpArrows([]); }, [fenNow]);
   // Fin de línea: no hay más jugadas de libro en la posición actual
@@ -1209,42 +1157,11 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       return false;
     }
   }, [started, fenNow, book.positions]);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const ev = await getStockfishEval(fenNow).catch(() => null);
-      if (cancelled) return;
-      if (!ev) {
-        setEngineEval(null);
-        setEvalDisplay('N/R');
-        setEvalTooltip('No Response from Stockfish');
-        return;
-      }
-      setEngineEval(ev);
-      if (ev.type === 'cp') {
-        const pawns = ev.value / 100;
-        const formatted = pawns.toFixed(2);
-        if (ev.value > 0) {
-          setEvalDisplay(<>+<strong>{formatted}</strong></>);
-        } else if (ev.value < 0) {
-          setEvalDisplay(<><strong>{formatted}</strong></>);
-        } else {
-          setEvalDisplay(<strong>0.00</strong>);
-        }
-        setEvalTooltip(ev.depth != null ? `cp ${ev.value} (depth ${ev.depth})` : `cp ${ev.value}`);
-      } else if (ev.type === 'mate') {
-        setEvalDisplay(<>M<strong>{Math.abs(ev.value)}</strong></>);
-        setEvalTooltip(ev.depth != null ? `mate ${ev.value} (depth ${ev.depth})` : `mate ${ev.value}`);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [fenNow]);
-
   // ¿Podemos forzar ahora? (sólo si la última jugada fue del ordenador)
   const canForceNow = useMemo(() => {
     if (!started) return false;
     try {
-      const hist = chessRef.current.history({ verbose: true } as any) as any[];
+      const hist = getHistoryVerbose();
       if (!hist || hist.length === 0) return false;
       const last = hist[hist.length - 1];
       const engineColor: 'w' | 'b' = orientation === 'white' ? 'b' : 'w';
@@ -1252,12 +1169,12 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
     } catch {
       return false;
     }
-  }, [started, orientation, logLines]);
+  }, [started, orientation, logLines, getHistoryVerbose]);
 
   // Forzar variante: deshacer 1 jugada del ordenador y aplicar la elegida
   const forceVariant = (fenKey: string, uci: string) => {
     if (!started || isUndoing) return;
-    const hist = chessRef.current.history({ verbose: true } as any) as any[];
+    const hist = getHistoryVerbose();
     if (!hist || hist.length === 0) {
       setStatus('No hay jugada del ordenador para deshacer.');
       return;
@@ -1269,7 +1186,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       return;
     }
     setIsUndoing(true);
-    const undone = chessRef.current.undo() as any;
+    const undone = undoLastMove();
     if (!undone) { setIsUndoing(false); return; }
     removeLastFromLog(engineColor);
     setStatus('Forzando variante...');
@@ -1376,14 +1293,14 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
       <div className="board-area">
         <div className="controls-col">
           <div className="controls-row">
-            <button className="icon-button" title="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
-            <button className="icon-button" title="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
-            <button className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" onClick={() => setShowArrows(s => !s)}>➤</button>
-            <button className="icon-button" title="Mostrar jugada correcta (mover y deshacer)" onClick={peekCorrectMove} disabled={!started || isUndoing || !isUsersTurnNow() || massMode}>✓</button>
-            <button className={`icon-button ${massMode ? 'active' : ''}`} title="Jugar contra la masa (Explorer)" onClick={() => setMassMode(m => !m)}>👥</button>
-            <button className="icon-button" title="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
-            <button className="icon-button" title="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
-            <button className="icon-button" title="Reiniciar" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
+            <button type="button" className="icon-button" title="Jugar con Blancas" aria-label="Jugar con Blancas" onClick={() => reset('white')}>⚪</button>
+            <button type="button" className="icon-button" title="Jugar con Negras" aria-label="Jugar con Negras" onClick={() => reset('black')}>⚫</button>
+            <button type="button" className={`icon-button ${showArrows ? 'active' : ''}`} title="Mostrar/Ocultar flechas" aria-label="Mostrar u ocultar flechas" aria-pressed={showArrows} onClick={() => setShowArrows(s => !s)}>➤</button>
+            <button type="button" className="icon-button" title="Mostrar jugada correcta (mover y deshacer)" aria-label="Mostrar jugada correcta" onClick={peekCorrectMove} disabled={!started || isUndoing || !isUsersTurnNow() || massMode}>✓</button>
+            <button type="button" className={`icon-button ${massMode ? 'active' : ''}`} title="Jugar contra la masa (Explorer)" aria-label="Activar o desactivar modo masa" aria-pressed={massMode} onClick={() => setMassMode(m => !m)}>👥</button>
+            <button type="button" className="icon-button" title="Deshacer jugada del ordenador" aria-label="Deshacer jugada del ordenador" onClick={undoBlackReplayVariant} disabled={!started || isUndoing || !canForceNow}>⟵</button>
+            <button type="button" className="icon-button" title="Deshacer jugada completa" aria-label="Deshacer jugada completa" onClick={undoPair} disabled={!started || isUndoing}>⟸</button>
+            <button type="button" className="icon-button" title="Reiniciar" aria-label="Reiniciar partida" onClick={() => { chessRef.current = new Chess(); setStarted(false); setStatus(''); setLogLines([]); setFailCount(0); setStickyBadgeW(null); setStickyBadgeB(null); rejectedRef.current = {}; force(x => x + 1); }}>⟲</button>
           </div>
         </div>
         <div className="board-container" style={{ width: boardWidth }}>
@@ -1548,7 +1465,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                 <ul>
                   {commentsPanelItems.map((it, idx) => (
                     <li key={`${it.label}-${idx}`}>
-                      <button className="small-icon-button" title="Editar comentario" onClick={() => editComment(it)}>✎</button>
+                      <button type="button" className="small-icon-button" title="Editar comentario" aria-label="Editar comentario" onClick={() => editComment(it)}>✎</button>
                       <div className="comment-text">
                         <strong>{it.label} (J{it.moveNumber}, {it.san}):</strong> {it.text}
                       </div>
@@ -1574,11 +1491,13 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                 <div className="error-box" style={{ background: '#ffecec', border: '1px solid #f5c2c7', color: '#842029', padding: 12, borderRadius: 6 }}>
                   <div style={{ marginBottom: 8 }}><strong>Error:</strong> {massError}</div>
                   <button
+                    type="button"
                     className="icon-button"
                     onClick={async () => { if (massRetrying) return; await computerMoveMass(); }}
                     disabled={massRetrying || massEnded}
                     aria-busy={massRetrying}
                     title={massRetrying ? 'Reintentando…' : 'Reintentar'}
+                    aria-label={massRetrying ? 'Reintentando' : 'Reintentar'}
                   >
                     {massRetrying ? (
                       <span className="dots" role="status" aria-label="Reintentando">
@@ -1593,7 +1512,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                 massPanel && massPanel.items.length > 0 ? (
                   <>
                     {(massPanel.sourceInfo || massPanel.rInfo) && (
-                      <div className="variants-meta" style={{ marginBottom: 8, color: '#666', fontSize: 12 }}>
+                      <div className="variants-meta" style={{ marginBottom: 8, color: 'var(--text-secondary)', fontSize: 12 }}>
                         {massPanel.sourceInfo && <div>{massPanel.sourceInfo}</div>}
                         {massPanel.rInfo && <div>{massPanel.rInfo}</div>}
                       </div>
@@ -1617,7 +1536,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
               variantsPanel && variantsPanel.items.length > 0 ? (
                 <>
                   {trainerRollInfo && (
-                    <div className="variants-meta" style={{ marginBottom: 6, color: '#666', fontSize: 12 }}>
+                    <div className="variants-meta" style={{ marginBottom: 6, color: 'var(--text-secondary)', fontSize: 12 }}>
                       {trainerRollInfo}
                     </div>
                   )}
@@ -1625,7 +1544,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                     {variantsPanel.items.map(v => (
                       <li key={v.uci}>
                         <div className="variant-info">
-                          <button className="small-icon-button" title="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
+                          <button type="button" className="small-icon-button" title="Forzar esta variante" aria-label="Forzar esta variante" onClick={() => forceVariant(variantsPanel.fenKey, v.uci)}>♟</button>
                           <span>{v.san}</span>
                         </div>
                         <div className="variant-pct">
@@ -1644,7 +1563,7 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
                   {trainerMassRef && trainerMassRef.items.length > 0 && (
                     <div className="trainer-mass-ref" style={{ marginTop: 12 }}>
                       {(trainerMassRef.sourceInfo) && (
-                        <div className="variants-meta" style={{ marginBottom: 6, color: '#666', fontSize: 12 }}>
+                        <div className="variants-meta" style={{ marginBottom: 6, color: 'var(--text-secondary)', fontSize: 12 }}>
                           {trainerMassRef.sourceInfo}
                         </div>
                       )}
@@ -1667,6 +1586,75 @@ export function ChessTrainerBoard({ book, bookSelector }: { book: BookRow; bookS
             )}
           </div>
         </div>
+
+        <Modal
+          open={!!commentEditor}
+          title="Editar comentario"
+          onClose={() => {
+            if (!commentBusy) setCommentEditor(null);
+          }}
+          actions={(
+            <>
+              <button className="button-secondary" onClick={() => setCommentEditor(null)} disabled={commentBusy}>Cancelar</button>
+              <button className="button-primary" onClick={() => { void confirmCommentEdit(); }} disabled={commentBusy}>Guardar</button>
+            </>
+          )}
+        >
+          <label className="app-modal-field">
+            <span>Comentario</span>
+            <textarea
+              className="app-modal-textarea"
+              value={commentEditor?.text || ''}
+              onChange={(ev) => setCommentEditor((prev) => (prev ? { ...prev, text: ev.target.value } : prev))}
+              rows={5}
+              autoFocus
+            />
+          </label>
+        </Modal>
+
+        <Modal
+          open={!!pctEditor}
+          title="Editar porcentaje"
+          onClose={() => {
+            if (!pctBusy) {
+              setPctEditor(null);
+              setPctError(null);
+            }
+          }}
+          actions={(
+            <>
+              <button
+                className="button-secondary"
+                onClick={() => {
+                  setPctEditor(null);
+                  setPctError(null);
+                }}
+                disabled={pctBusy}
+              >
+                Cancelar
+              </button>
+              <button className="button-primary" onClick={() => { void confirmPctEdit(); }} disabled={pctBusy}>Guardar</button>
+            </>
+          )}
+        >
+          <p className="muted">Introduce un valor entre 0 y 100.</p>
+          <label className="app-modal-field">
+            <span>Porcentaje</span>
+            <input
+              className="app-modal-input"
+              type="number"
+              min={0}
+              max={100}
+              value={pctInput}
+              onChange={(ev) => {
+                setPctInput(ev.target.value);
+                if (pctError) setPctError(null);
+              }}
+              autoFocus
+            />
+          </label>
+          {pctError && <p className="app-modal-error">{pctError}</p>}
+        </Modal>
       </div>
     </div>
   );
