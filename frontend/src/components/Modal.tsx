@@ -9,8 +9,13 @@ export function Modal(props: {
 }) {
   const { open, title, children, actions, onClose } = props;
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
   const bodyId = useId();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const getFocusableElements = (container: HTMLElement): HTMLElement[] => {
     const selectors = [
@@ -30,11 +35,12 @@ export function Modal(props: {
     const modalEl = modalRef.current;
     if (modalEl) {
       const focusables = getFocusableElements(modalEl);
-      (focusables[0] || modalEl).focus();
+      const preferred = modalEl.querySelector<HTMLElement>('[data-modal-initial-focus="true"], input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+      (preferred || focusables[0] || modalEl).focus();
     }
 
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose?.();
+      if (ev.key === 'Escape') onCloseRef.current?.();
       if (ev.key !== 'Tab') return;
       const container = modalRef.current;
       if (!container) return;
@@ -68,7 +74,7 @@ export function Modal(props: {
       document.removeEventListener('keydown', onKeyDown);
       previouslyFocused?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

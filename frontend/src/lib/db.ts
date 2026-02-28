@@ -35,4 +35,8 @@ export async function deleteBook(id: number): Promise<void> {
   await db.books.delete(id);
 }
 
+export async function deleteAllBooks(): Promise<void> {
+  await db.books.clear();
+}
+
 export type { BookRow };

@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { mergeWeightsFromApi } from './lichessExplorer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getExplorerMovesByFen, mergeWeightsFromApi } from './lichessExplorer';
 import type { MoveOption } from './book';
+
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
 
 describe('mergeWeightsFromApi', () => {
   it('reweights current book moves using API totals over full API move set', () => {
@@ -59,5 +65,46 @@ describe('mergeWeightsFromApi', () => {
     expect(dropped.find((m) => m.uci === 'e2e4')?.weight).toBeCloseTo(1, 6);
     expect(dropped.find((m) => m.uci === 'g1f3')?.weight).toBe(0);
     expect(dropped.find((m) => m.uci === 'c2c4')?.weight).toBe(0);
+  });
+});
+
+describe('getExplorerMovesByFen retries', () => {
+  it('retries transient 429 and returns data when a later attempt succeeds', async () => {
+    const payload = {
+      moves: [{ uci: 'e2e4', san: 'e4', white: 10, draws: 2, black: 8 }],
+    };
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => payload });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await getExplorerMovesByFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -', {
+      retryCount: 2,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.moves).toHaveLength(1);
+    expect(result.moves[0].uci).toBe('e2e4');
+    expect(result.moves[0].p).toBeCloseTo(1, 6);
+  });
+
+  it('returns no moves after exhausting retries', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: false, status: 503 });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await getExplorerMovesByFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -', {
+      retryCount: 2,
+      retryBaseDelayMs: 0,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.moves).toHaveLength(0);
   });
 });

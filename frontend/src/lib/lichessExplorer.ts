@@ -4,17 +4,24 @@ import { parsePgnToBook } from './pgnImport';
 export type ImportProgressEvent =
   | { type: 'start'; total: number }
   | { type: 'fetch'; fenKey: string; url: string; index: number; total: number }
+  | { type: 'retry'; fenKey: string; index: number; total: number; attempt: number; maxAttempts: number; delayMs: number; reason: 'http' | 'network' | 'timeout'; status?: number }
   | { type: 'api_ok'; fenKey: string; index: number; total: number; apiMoves: number }
   | { type: 'api_detail'; fenKey: string; index: number; total: number; moves: { uci: string; san: string; total: number; white: number; draws: number; black: number; pWhite: number; pDraws: number; pBlack: number }[] }
-  | { type: 'api_skip'; fenKey: string; index: number; total: number; reason: 'api_error' | 'no_api_moves' | 'no_current_moves' | 'no_match' }
+  | { type: 'api_skip'; fenKey: string; index: number; total: number; reason: 'api_error' | 'no_position_data' | 'max_depth_reached' | 'no_current_moves' | 'no_match' }
   | { type: 'merged'; fenKey: string; index: number; total: number; matched: number; unknown: number }
-  | { type: 'summary'; total: number; enriched: number; unchanged: number; errors: number };
+  | { type: 'summary'; total: number; enriched: number; noPositionData: number; maxDepthReached: number; noMatch: number; noCurrentMoves: number; errors: number };
 
 export type LichessEnrichOptions = {
   dataset?: 'lichess' | 'master';
   speeds?: ('bullet' | 'blitz' | 'rapid' | 'classical')[]; // sólo para 'lichess'
   ratings?: number[]; // sólo para 'lichess'
   concurrency?: number; // número de peticiones en paralelo
+  retryCount?: number; // reintentos por petición cuando hay errores transitorios
+  retryBaseDelayMs?: number; // delay base para backoff exponencial
+  requestTimeoutMs?: number; // timeout por petición
+  signal?: AbortSignal; // cancelación global de importación
+  maxDepthPly?: number; // umbral para clasificar "profundidad máxima" (Lichess suele cortar sobre ply 50)
+  plyByFenKey?: Record<string, number>; // metadato opcional (PGN local) para estimar ply cuando la FEN local usa sólo 4 campos
   preserveUnknown?: boolean; // mantener peso original de jugadas no devueltas por la API
   onProgress?: (e: ImportProgressEvent) => void; // eventos de progreso/debug
 };
@@ -37,6 +44,15 @@ function ensureFullFen(fenKey: string): string {
   return fenKey;
 }
 
+function estimatePlyFromFen(fenKey: string): number | null {
+  const parts = fenKey.trim().split(/\s+/);
+  if (parts.length < 6) return null;
+  const turn = parts[1];
+  const fullmove = Number(parts[5]);
+  if ((turn !== 'w' && turn !== 'b') || !Number.isFinite(fullmove) || fullmove < 1) return null;
+  return (fullmove - 1) * 2 + (turn === 'b' ? 1 : 0);
+}
+
 function buildExplorerUrl(fenKey: string, opts: LichessEnrichOptions): string {
   const dataset = opts.dataset ?? 'lichess';
   const base = dataset === 'master'
@@ -55,17 +71,96 @@ function buildExplorerUrl(fenKey: string, opts: LichessEnrichOptions): string {
   return `${base}?${params.toString()}`;
 }
 
+type RetryInfo = {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: 'http' | 'network' | 'timeout';
+  status?: number;
+};
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function computeRetryDelayMs(baseDelayMs: number, attempt: number, status?: number): number {
+  const safeBase = Math.max(0, baseDelayMs);
+  if (safeBase === 0) return 0;
+  const statusMultiplier = status === 429 ? 2 : 1;
+  const exponential = Math.pow(2, Math.max(0, attempt - 1));
+  const raw = safeBase * statusMultiplier * exponential;
+  const jitter = Math.round(raw * 0.15 * Math.random());
+  return raw + jitter;
+}
+
+async function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createAbortError(): Error {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function fetchExplorerMovesByUrl(
+  url: string,
+  opts: LichessEnrichOptions,
+  onRetry?: (info: RetryInfo) => void
+): Promise<ExplorerMove[] | null> {
+  const retryCount = Math.max(0, opts.retryCount ?? 2);
+  const maxAttempts = retryCount + 1;
+  const timeoutMs = Math.max(1000, opts.requestTimeoutMs ?? 12000);
+  const baseDelayMs = Math.max(0, opts.retryBaseDelayMs ?? 350);
+  const externalSignal = opts.signal;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (externalSignal?.aborted) throw createAbortError();
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        if (attempt >= maxAttempts || !isRetryableStatus(res.status)) return null;
+        const delayMs = computeRetryDelayMs(baseDelayMs, attempt, res.status);
+        onRetry?.({ attempt, maxAttempts, delayMs, reason: 'http', status: res.status });
+        if (externalSignal?.aborted) throw createAbortError();
+        await sleep(delayMs);
+        continue;
+      }
+
+      const data = (await res.json()) as ExplorerResponse;
+      if (!data || !Array.isArray(data.moves)) return null;
+      return data.moves;
+    } catch (error) {
+      if (externalSignal?.aborted) throw createAbortError();
+      if (attempt >= maxAttempts) return null;
+      const reason: 'network' | 'timeout' =
+        error instanceof DOMException && error.name === 'AbortError' ? 'timeout' : 'network';
+      const delayMs = computeRetryDelayMs(baseDelayMs, attempt);
+      onRetry?.({ attempt, maxAttempts, delayMs, reason });
+      if (externalSignal?.aborted) throw createAbortError();
+      await sleep(delayMs);
+    } finally {
+      clearTimeout(timeoutId);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  return null;
+}
+
 async function fetchExplorerMoves(fenKey: string, opts: LichessEnrichOptions): Promise<{ moves: ExplorerMove[] | null, url: string }> {
   const url = buildExplorerUrl(fenKey, opts);
-  try {
-    const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
-    if (!res.ok) return { moves: null, url };
-    const data = (await res.json()) as ExplorerResponse;
-    if (!data || !Array.isArray(data.moves)) return { moves: null, url };
-    return { moves: data.moves, url };
-  } catch {
-    return { moves: null, url };
-  }
+  const moves = await fetchExplorerMovesByUrl(url, opts);
+  return { moves, url };
 }
 
 function renormalize(arr: MoveOption[]): MoveOption[] {
@@ -119,19 +214,47 @@ export async function enrichPositionsWithLichess(
 ): Promise<BookPositions> {
   const preserveUnknown = opts.preserveUnknown ?? true;
   const concurrency = opts.concurrency ?? 4;
+  const maxDepthPly = Math.max(1, opts.maxDepthPly ?? 50);
   const keys = Object.keys(positions);
   const newPositions: BookPositions = { ...positions };
   const onProgress = opts.onProgress;
-  let enriched = 0, unchanged = 0, errors = 0;
+  let enriched = 0;
+  let noPositionData = 0;
+  let maxDepthReached = 0;
+  let noMatch = 0;
+  let noCurrentMoves = 0;
+  let errors = 0;
+
+  if (opts.signal?.aborted) throw createAbortError();
 
   onProgress?.({ type: 'start', total: keys.length });
 
   await mapWithConcurrency(keys, concurrency, async (fenKey, i) => {
-    const { moves, url } = await fetchExplorerMoves(fenKey, opts);
-    onProgress?.({ type: 'fetch', fenKey, url, index: i, total: keys.length });
-    if (!moves) { errors++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'api_error' }); return; }
+    if (opts.signal?.aborted) throw createAbortError();
     const current = newPositions[fenKey];
-    if (!current || !current.length) { unchanged++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_current_moves' }); return; }
+    if (!current || !current.length) {
+      noCurrentMoves++;
+      onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_current_moves' });
+      return;
+    }
+
+    const url = buildExplorerUrl(fenKey, opts);
+    onProgress?.({ type: 'fetch', fenKey, url, index: i, total: keys.length });
+    const moves = await fetchExplorerMovesByUrl(url, opts, ({ attempt, maxAttempts, delayMs, reason, status }) => {
+      onProgress?.({
+        type: 'retry',
+        fenKey,
+        index: i,
+        total: keys.length,
+        attempt,
+        maxAttempts,
+        delayMs,
+        reason,
+        status,
+      });
+    });
+    if (opts.signal?.aborted) throw createAbortError();
+    if (!moves) { errors++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'api_error' }); return; }
     onProgress?.({ type: 'api_ok', fenKey, index: i, total: keys.length, apiMoves: moves.length });
     // detalle de porcentajes por jugada devuelta por la API
     const detailed = moves.map(m => {
@@ -142,7 +265,17 @@ export async function enrichPositionsWithLichess(
       return { uci: m.uci, san: m.san, total, white: m.white || 0, draws: m.draws || 0, black: m.black || 0, pWhite, pDraws, pBlack };
     });
     onProgress?.({ type: 'api_detail', fenKey, index: i, total: keys.length, moves: detailed });
-    if (!moves.length) { unchanged++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_api_moves' }); return; }
+    if (!moves.length) {
+      const ply = opts.plyByFenKey?.[fenKey] ?? estimatePlyFromFen(fenKey);
+      if (ply != null && ply >= maxDepthPly) {
+        maxDepthReached++;
+        onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'max_depth_reached' });
+      } else {
+        noPositionData++;
+        onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_position_data' });
+      }
+      return;
+    }
     const before = current;
     const merged = mergeWeightsFromApi(current, moves, preserveUnknown);
     // detectar si hubo match (alguna jugada actual tenía conteos)
@@ -153,13 +286,13 @@ export async function enrichPositionsWithLichess(
     }
     const matched = before.filter(m => countsByUci.has(m.uci)).length;
     const unknown = before.length - matched;
-    if (matched === 0) { unchanged++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_match' }); return; }
+    if (matched === 0) { noMatch++; onProgress?.({ type: 'api_skip', fenKey, index: i, total: keys.length, reason: 'no_match' }); return; }
     newPositions[fenKey] = merged;
     enriched++;
     onProgress?.({ type: 'merged', fenKey, index: i, total: keys.length, matched, unknown });
   });
 
-  onProgress?.({ type: 'summary', total: keys.length, enriched, unchanged, errors });
+  onProgress?.({ type: 'summary', total: keys.length, enriched, noPositionData, maxDepthReached, noMatch, noCurrentMoves, errors });
   return newPositions;
 }
 
@@ -168,8 +301,18 @@ export async function parsePgnToBookWithLichess(
   name: string,
   opts: LichessEnrichOptions = {}
 ): Promise<Omit<BookRow, 'id'>> {
-  const book = parsePgnToBook(pgn, name);
-  const enriched = await enrichPositionsWithLichess(book.positions, opts);
+  const plyByFenKey: Record<string, number> = {};
+  const book = parsePgnToBook(pgn, name, {
+    onPositionBeforeMove: (fenKey, fenFull) => {
+      const ply = estimatePlyFromFen(fenFull);
+      if (ply == null) return;
+      const prev = plyByFenKey[fenKey];
+      if (prev == null || ply > prev) {
+        plyByFenKey[fenKey] = ply;
+      }
+    },
+  });
+  const enriched = await enrichPositionsWithLichess(book.positions, { ...opts, plyByFenKey });
   return { ...book, positions: enriched };
 }
 

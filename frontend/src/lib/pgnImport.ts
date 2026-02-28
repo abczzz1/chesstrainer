@@ -61,6 +61,10 @@ function parseProb(text?: string): number | undefined {
 
 interface RawMoveOption extends Omit<MoveOption, 'weight'> { rawWeight?: number }
 
+export type ParsePgnHooks = {
+  onPositionBeforeMove?: (fenKey: string, fenFull: string) => void;
+};
+
 type ChessWithSloppyMove = Chess & {
   move(move: string, options: { sloppy: true }): Move | null;
 };
@@ -135,7 +139,7 @@ function normalize(positions: Record<string, RawMoveOption[]>): BookPositions {
   return out;
 }
 
-export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
+export function parsePgnToBook(pgn: string, name: string, hooks: ParsePgnHooks = {}): Omit<BookRow, 'id'> {
   const tokens = tokenize(pgn);
   const positions: Record<string, RawMoveOption[]> = {};
   const sloppyMove = chessMoveWithSloppy();
@@ -160,6 +164,7 @@ export function parsePgnToBook(pgn: string, name: string): Omit<BookRow, 'id'> {
       if (tok.t === 'SAN') {
         const fenBeforeFull = chess.fen();
         const fenKey = fenKeyFromFull(fenBeforeFull);
+        hooks.onPositionBeforeMove?.(fenKey, fenBeforeFull);
         // Extract trailing NAG punctuation from SAN (e.g., Nf3!, Qxd5??, O-O!? etc.)
         const rawSan = tok.x;
         const m = /([!?]{1,2})$/.exec(rawSan);
